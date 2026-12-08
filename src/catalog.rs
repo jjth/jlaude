@@ -114,6 +114,286 @@ pub fn function(name: &str) -> Option<&'static FunctionInfo> {
     FUNCTIONS.iter().find(|f| f.name == name)
 }
 
+/// Vrai si `name` ne peut pas être un nom de variable.
+pub fn is_reserved(name: &str) -> bool {
+    is_function(name) || CONSTANTS.iter().any(|(n, _)| *n == name) || name == "ans" || name == "mod"
+}
+
+fn edit_distance(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    for i in 1..=a.len() {
+        let mut cur = vec![i];
+        for j in 1..=b.len() {
+            let cost = usize::from(a[i - 1] != b[j - 1]);
+            cur.push((prev[j] + 1).min(cur[j - 1] + 1).min(prev[j - 1] + cost));
+        }
+        prev = cur;
+    }
+    prev[b.len()]
+}
+
+/// Fonction ou constante la plus proche (distance d'édition <= 2).
+pub fn did_you_mean(name: &str) -> Option<&'static str> {
+    FUNCTIONS
+        .iter()
+        .map(|f| f.name)
+        .chain(CONSTANTS.iter().map(|(n, _)| *n))
+        .map(|n| (edit_distance(name, n), n))
+        .filter(|(d, _)| *d <= 2)
+        .min_by_key(|(d, _)| *d)
+        .map(|(_, n)| n)
+}
+
+/// Une proposition de complétion.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Suggestion {
+    pub label: String,
+    pub insert: String,
+    pub detail: String,
+}
+
+const MAX_SUGGESTIONS: usize = 6;
+
+/// Suggestions pour `prefix` : fonctions, constantes puis variables.
+pub fn suggestions(prefix: &str, variables: &[String]) -> Vec<Suggestion> {
+    if prefix.is_empty() {
+        return Vec::new();
+    }
+    let functions = FUNCTIONS
+        .iter()
+        .filter(|f| f.name.starts_with(prefix))
+        .map(|f| Suggestion {
+            label: f.syntax.to_string(),
+            insert: format!("{}(", f.name),
+            detail: f.label.to_string(),
+        });
+    let constants = CONSTANTS
+        .iter()
+        .filter(|(n, _)| n.starts_with(prefix))
+        .map(|(n, d)| Suggestion {
+            label: (*n).to_string(),
+            insert: (*n).to_string(),
+            detail: (*d).to_string(),
+        });
+    let vars = variables
+        .iter()
+        .filter(|v| v.starts_with(prefix))
+        .map(|v| Suggestion {
+            label: v.clone(),
+            insert: v.clone(),
+            detail: "variable".to_string(),
+        });
+    functions
+        .chain(constants)
+        .chain(vars)
+        .take(MAX_SUGGESTIONS)
+        .collect()
+}
+
+fn is_ident_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+/// Octet correspondant à la position `col` (en caractères), bornée.
+fn byte_index(line: &str, col: usize) -> usize {
+    line.char_indices().nth(col).map_or(line.len(), |(i, _)| i)
+}
+
+/// Identifiant qui se termine à `col` (en caractères).
+pub fn word_before(line: &str, col: usize) -> &str {
+    let end = byte_index(line, col);
+    let head = &line[..end];
+    let start = head
+        .char_indices()
+        .rev()
+        .take_while(|(_, c)| is_ident_char(*c))
+        .last()
+        .map_or(end, |(i, _)| i);
+    // Un identifiant ne commence pas par un chiffre.
+    head[start..].trim_start_matches(|c: char| c.is_ascii_digit())
+}
+
+/// Fonction dont la parenthèse ouvrante non fermée précède `col`.
+pub fn enclosing_function(line: &str, col: usize) -> Option<&'static FunctionInfo> {
+    let end = byte_index(line, col);
+    let head = &line[..end];
+    let mut open: Vec<usize> = Vec::new();
+    for (i, c) in head.char_indices() {
+        match c {
+            '(' => open.push(i),
+            ')' => {
+                open.pop();
+            }
+            _ => {}
+        }
+    }
+    open.iter().rev().find_map(|&i| {
+        let name = word_before(line, line[..i].chars().count());
+        function(name)
+    })
+}
+
+/// Commande déclenchée par un raccourci clavier.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Command {
+    Undo,
+    Redo,
+    ToggleAngle,
+    CopyResult,
+    ClearNotebook,
+    ToggleHelp,
+    AcceptSuggestion,
+    Dismiss,
+}
+
+/// Touche d'un raccourci.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Key {
+    Char(char),
+    F1,
+    Tab,
+    Escape,
+    Backspace,
+}
+
+/// Combinaison de touches ; `command` signifie Ctrl, ou ⌘ sur macOS.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeyChord {
+    pub key: Key,
+    pub command: bool,
+    pub shift: bool,
+}
+
+/// Raccourci associé à une commande.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Shortcut {
+    pub command: Command,
+    pub chord: KeyChord,
+    pub label: &'static str,
+}
+
+const fn sc(command: Command, key: Key, cmd: bool, shift: bool, label: &'static str) -> Shortcut {
+    Shortcut {
+        command,
+        chord: KeyChord {
+            key,
+            command: cmd,
+            shift,
+        },
+        label,
+    }
+}
+
+pub static SHORTCUTS: &[Shortcut] = &[
+    sc(Command::Undo, Key::Char('z'), true, false, "Annuler"),
+    sc(Command::Redo, Key::Char('z'), true, true, "Rétablir"),
+    sc(Command::Redo, Key::Char('y'), true, false, "Rétablir"),
+    sc(
+        Command::ToggleAngle,
+        Key::Char('d'),
+        true,
+        false,
+        "Basculer DEG/RAD",
+    ),
+    sc(
+        Command::CopyResult,
+        Key::Char('c'),
+        true,
+        true,
+        "Copier le résultat",
+    ),
+    sc(
+        Command::ClearNotebook,
+        Key::Backspace,
+        true,
+        true,
+        "Effacer le bloc-notes",
+    ),
+    sc(
+        Command::ToggleHelp,
+        Key::F1,
+        false,
+        false,
+        "Afficher l'aide",
+    ),
+    sc(
+        Command::ToggleHelp,
+        Key::Char('?'),
+        false,
+        false,
+        "Afficher l'aide",
+    ),
+    sc(
+        Command::AcceptSuggestion,
+        Key::Tab,
+        false,
+        false,
+        "Accepter la suggestion",
+    ),
+    sc(Command::Dismiss, Key::Escape, false, false, "Fermer"),
+];
+
+fn same_key(a: Key, b: Key) -> bool {
+    match (a, b) {
+        (Key::Char(x), Key::Char(y)) => x.to_lowercase().eq(y.to_lowercase()),
+        _ => a == b,
+    }
+}
+
+/// Commande associée à `chord`, si elle existe.
+pub fn command_for(chord: &KeyChord) -> Option<Command> {
+    SHORTCUTS
+        .iter()
+        .find(|s| {
+            s.chord.command == chord.command
+                && s.chord.shift == chord.shift
+                && same_key(s.chord.key, chord.key)
+        })
+        .map(|s| s.command)
+}
+
+/// Texte d'un raccourci : `Ctrl+Maj+C`, ou `⌘⇧C` sur macOS.
+pub fn chord_text(chord: &KeyChord, mac: bool) -> String {
+    let key = match chord.key {
+        Key::Char(c) => c.to_uppercase().collect(),
+        Key::F1 => "F1".to_string(),
+        Key::Tab => if mac { "⇥" } else { "Tab" }.to_string(),
+        Key::Escape => if mac { "⎋" } else { "Échap" }.to_string(),
+        Key::Backspace => if mac { "⌫" } else { "Retour arrière" }.to_string(),
+    };
+    if mac {
+        let mut s = String::new();
+        if chord.command {
+            s.push('⌘');
+        }
+        if chord.shift {
+            s.push('⇧');
+        }
+        s + &key
+    } else {
+        let mut parts: Vec<&str> = Vec::new();
+        if chord.command {
+            parts.push("Ctrl");
+        }
+        if chord.shift {
+            parts.push("Maj");
+        }
+        parts.push(&key);
+        parts.join("+")
+    }
+}
+
+/// Texte du premier raccourci de `cmd`.
+pub fn shortcut_text(cmd: Command, mac: bool) -> String {
+    SHORTCUTS
+        .iter()
+        .find(|s| s.command == cmd)
+        .map(|s| chord_text(&s.chord, mac))
+        .unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -130,5 +410,129 @@ mod tests {
     #[test]
     fn constantes() {
         assert_eq!(CONSTANTS[0].0, "pi");
+    }
+
+    #[test]
+    fn reserve_et_proximite() {
+        assert!(is_reserved("ans"));
+        assert!(is_reserved("mod"));
+        assert!(is_reserved("pi"));
+        assert!(is_reserved("sin"));
+        assert!(!is_reserved("tva"));
+        assert_eq!(did_you_mean("sni"), Some("sin"));
+        assert_eq!(did_you_mean("zzzz"), None);
+    }
+
+    #[test]
+    fn suggestions_fonctions() {
+        let s = suggestions("si", &[]);
+        let labels: Vec<&str> = s.iter().map(|x| x.label.as_str()).collect();
+        assert_eq!(labels, vec!["sin(x)", "sinh(x)"]);
+        assert_eq!(s[0].insert, "sin(");
+    }
+
+    #[test]
+    fn suggestions_variables_et_limite() {
+        let s = suggestions("t", &["tva".into()]);
+        let labels: Vec<&str> = s.iter().map(|x| x.label.as_str()).collect();
+        assert!(labels.contains(&"tan(x)"));
+        assert!(labels.contains(&"tanh(x)"));
+        assert!(labels.contains(&"tva"));
+        assert_eq!(labels.last(), Some(&"tva"));
+        assert!(suggestions("", &[]).is_empty());
+        let many: Vec<String> = (0..10).map(|i| format!("a{i}")).collect();
+        assert_eq!(suggestions("a", &many).len(), 6);
+    }
+
+    #[test]
+    fn mot_et_fonction_courante() {
+        assert_eq!(word_before("2*sq", 4), "sq");
+        assert_eq!(word_before("2*sq", 99), "sq");
+        assert_eq!(word_before("é*sq", 4), "sq");
+        assert_eq!(word_before("2*", 2), "");
+        assert_eq!(enclosing_function("round(3,1; ", 11).unwrap().name, "round");
+        assert!(enclosing_function("round(3)+", 9).is_none());
+        assert_eq!(enclosing_function("sin((3+", 6).unwrap().name, "sin");
+    }
+
+    #[test]
+    fn raccourcis() {
+        let redo = KeyChord {
+            key: Key::Char('z'),
+            command: true,
+            shift: true,
+        };
+        assert_eq!(command_for(&redo), Some(Command::Redo));
+        let redo_maj = KeyChord {
+            key: Key::Char('Z'),
+            ..redo
+        };
+        assert_eq!(command_for(&redo_maj), Some(Command::Redo));
+        let y = KeyChord {
+            key: Key::Char('y'),
+            command: true,
+            shift: false,
+        };
+        assert_eq!(command_for(&y), Some(Command::Redo));
+        let undo = KeyChord {
+            key: Key::Char('z'),
+            command: true,
+            shift: false,
+        };
+        assert_eq!(command_for(&undo), Some(Command::Undo));
+        let none = KeyChord {
+            key: Key::Char('q'),
+            command: true,
+            shift: false,
+        };
+        assert_eq!(command_for(&none), None);
+        assert_eq!(shortcut_text(Command::ToggleAngle, false), "Ctrl+D");
+        assert_eq!(shortcut_text(Command::ToggleAngle, true), "⌘D");
+        assert_eq!(shortcut_text(Command::CopyResult, false), "Ctrl+Maj+C");
+        assert_eq!(shortcut_text(Command::CopyResult, true), "⌘⇧C");
+        assert_eq!(
+            shortcut_text(Command::ClearNotebook, false),
+            "Ctrl+Maj+Retour arrière"
+        );
+        assert_eq!(shortcut_text(Command::ClearNotebook, true), "⌘⇧⌫");
+        assert_eq!(shortcut_text(Command::ToggleHelp, false), "F1");
+        assert_eq!(shortcut_text(Command::ToggleHelp, true), "F1");
+        assert_eq!(shortcut_text(Command::AcceptSuggestion, false), "Tab");
+        assert_eq!(shortcut_text(Command::AcceptSuggestion, true), "⇥");
+        assert_eq!(shortcut_text(Command::Dismiss, false), "Échap");
+        assert_eq!(shortcut_text(Command::Dismiss, true), "⎋");
+        let help2 = KeyChord {
+            key: Key::Char('?'),
+            command: false,
+            shift: false,
+        };
+        assert_eq!(command_for(&help2), Some(Command::ToggleHelp));
+        assert_eq!(chord_text(&help2, false), "?");
+    }
+
+    #[test]
+    fn chaque_commande_a_un_raccourci() {
+        for c in [
+            Command::Undo,
+            Command::Redo,
+            Command::ToggleAngle,
+            Command::CopyResult,
+            Command::ClearNotebook,
+            Command::ToggleHelp,
+            Command::AcceptSuggestion,
+            Command::Dismiss,
+        ] {
+            assert!(SHORTCUTS.iter().any(|s| s.command == c), "{c:?}");
+        }
+    }
+
+    #[test]
+    fn toutes_les_fonctions_du_spec() {
+        for n in [
+            "sin", "cos", "tan", "asin", "acos", "atan", "sinh", "cosh", "tanh", "asinh", "acosh",
+            "atanh", "sqrt", "cbrt", "exp", "ln", "log", "log2", "abs", "round", "floor", "ceil",
+        ] {
+            assert!(is_function(n), "{n}");
+        }
     }
 }
