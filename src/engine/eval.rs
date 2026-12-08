@@ -485,7 +485,10 @@ mod tests {
             err("sni(2)").to_string(),
             "Fonction inconnue : sni, vouliez-vous dire sin ?"
         );
-        assert_eq!(err("round(3,1, 2)").to_string(), "Séparez les arguments par ;");
+        assert_eq!(
+            err("round(3,1, 2)").to_string(),
+            "Séparez les arguments par ;"
+        );
         assert_eq!(err("round(3,1 2)").to_string(), "Caractère inattendu : 2");
     }
 
@@ -496,7 +499,11 @@ mod tests {
         assert_eq!(val("sin(1e-9999*1e-9999)"), Num::zero());
         assert_eq!(val("(1e-9999*1e-9999) mod 3"), Num::zero());
         assert_eq!(val("1e-999999"), Num::zero());
-        assert!(t.elapsed() < Duration::from_millis(100), "{:?}", t.elapsed());
+        assert!(
+            t.elapsed() < Duration::from_millis(100),
+            "{:?}",
+            t.elapsed()
+        );
         // Bloc-notes en chaîne : chaque niveau reste immédiat.
         let t = Instant::now();
         let lines = [
@@ -512,7 +519,11 @@ mod tests {
         assert_eq!(o[4], Outcome::Value(Num::zero()));
         assert_eq!(o[5], Outcome::Value(Num::zero()));
         assert_eq!(o[6], Outcome::Value(Num::one()));
-        assert!(t.elapsed() < Duration::from_millis(100), "{:?}", t.elapsed());
+        assert!(
+            t.elapsed() < Duration::from_millis(100),
+            "{:?}",
+            t.elapsed()
+        );
     }
 
     #[test]

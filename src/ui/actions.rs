@@ -330,9 +330,17 @@ mod tests {
         let default = notebook_width(900.0);
         assert_eq!(default, 564.0);
         assert_ne!(tier(default), Tier::IconOnly);
-        assert!(bar_width(Tier::Middle) <= default, "{}", bar_width(Tier::Middle));
+        assert!(
+            bar_width(Tier::Middle) <= default,
+            "{}",
+            bar_width(Tier::Middle)
+        );
         // Chaque seuil laisse la place mesurée.
-        assert!(bar_width(Tier::Full) <= FULL_FROM, "{}", bar_width(Tier::Full));
+        assert!(
+            bar_width(Tier::Full) <= FULL_FROM,
+            "{}",
+            bar_width(Tier::Full)
+        );
         assert!(bar_width(Tier::IconOnly) <= 360.0 - 32.0);
     }
 

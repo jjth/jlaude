@@ -7,8 +7,8 @@ use iced::{Border, Element, Length, Theme};
 use std::borrow::Cow;
 
 use super::style::{self, UI_FONT, colors_of};
-use crate::catalog;
 use super::{App, Message};
+use crate::catalog;
 
 /// Ce que fait une touche.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

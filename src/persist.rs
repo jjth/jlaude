@@ -187,10 +187,7 @@ mod tests {
         for text in ["", "lines = [\"1+1\"]\n", "angle = \"Rad\"\n"] {
             let t = Tmp::new();
             std::fs::write(t.file(), text).unwrap();
-            assert!(
-                matches!(load(&t.file()), Loaded::Recovered(_)),
-                "{text:?}"
-            );
+            assert!(matches!(load(&t.file()), Loaded::Recovered(_)), "{text:?}");
             assert!(t.0.join("notebook.toml.bak").exists(), "{text:?}");
         }
     }

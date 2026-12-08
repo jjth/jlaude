@@ -1016,9 +1016,15 @@ mod tests {
         let mut app = app_with(&["1/0", "", "2", "x"]);
         let text = app.content.text();
         let _ = app.update(Message::LineClicked(0));
-        assert_eq!(app.content.cursor().position, Position { line: 0, column: 3 });
+        assert_eq!(
+            app.content.cursor().position,
+            Position { line: 0, column: 3 }
+        );
         let _ = app.update(Message::LineClicked(1));
-        assert_eq!(app.content.cursor().position, Position { line: 1, column: 0 });
+        assert_eq!(
+            app.content.cursor().position,
+            Position { line: 1, column: 0 }
+        );
         // Ligne inexistante : rien ne bouge ; le texte n'a jamais changé.
         let _ = app.update(Message::LineClicked(9));
         assert_eq!(app.content.cursor().position.line, 1);
