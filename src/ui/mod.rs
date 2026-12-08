@@ -252,9 +252,12 @@ fn key_binding(app: &App) -> impl Fn(KeyPress) -> Option<Binding<Message>> + use
         }
         // Liste ouverte : Entrée accepte, ↑ et ↓ changent la sélection. Fermée,
         // ces touches gardent le comportement de l'éditeur.
+        // Les touches nommées se lisent sur `modified_key`, comme le fait
+        // iced : `key` ignore Verr Num, et le 9 du pavé numérique y devient
+        // PageUp (3 → PageDown, 8 → ↑, 2 → ↓).
         if has_suggestions && press.modifiers.is_empty() {
             use keyboard::key::Named;
-            match press.key {
+            match press.modified_key {
                 keyboard::Key::Named(Named::Enter) if enter_accepts => {
                     return Some(Binding::Custom(Message::Command(Command::AcceptSuggestion)));
                 }
@@ -278,7 +281,7 @@ fn key_binding(app: &App) -> impl Fn(KeyPress) -> Option<Binding<Message>> + use
         // Page précédente/suivante : l'éditeur occupe toute la hauteur du
         // document, son propre « page » irait au début ou à la fin.
         if !press.modifiers.command() && !press.modifiers.alt() {
-            let direction = match press.key {
+            let direction = match press.modified_key {
                 keyboard::Key::Named(keyboard::key::Named::PageUp) => Some(Motion::Up),
                 keyboard::Key::Named(keyboard::key::Named::PageDown) => Some(Motion::Down),
                 _ => None,
@@ -1104,8 +1107,8 @@ mod tests {
         text: Option<&str>,
     ) -> KeyPress {
         KeyPress {
+            modified_key: key.clone(),
             key,
-            modified_key: character("c"),
             physical_key: physical,
             modifiers,
             text: text.map(Into::into),
@@ -1126,6 +1129,68 @@ mod tests {
             binding,
             Some(Binding::Custom(Message::Command(Command::CopyResult)))
         ));
+    }
+
+    /// Pavé numérique, Verr Num actif : winit donne la touche « sans
+    /// modificateurs » (PageUp pour 9, PageDown pour 3, ↑ pour 8…) dans `key`
+    /// et le chiffre dans `modified_key`.
+    fn numpad_press(unmodified: Named, digit: &str, code: Code) -> KeyPress {
+        KeyPress {
+            key: keyboard::Key::Named(unmodified),
+            modified_key: character(digit),
+            physical_key: Physical::Code(code),
+            modifiers: Modifiers::empty(),
+            text: Some(digit.into()),
+            status: text_editor::Status::Focused { is_hovered: false },
+        }
+    }
+
+    #[test]
+    fn numpad_digits_with_numlock_are_inserted() {
+        let app = app_with(&["1+1"]);
+        for (named, digit, code) in [
+            (Named::PageUp, "9", Code::Numpad9),
+            (Named::PageDown, "3", Code::Numpad3),
+            (Named::ArrowUp, "8", Code::Numpad8),
+            (Named::ArrowDown, "2", Code::Numpad2),
+        ] {
+            let binding = key_binding(&app)(numpad_press(named, digit, code));
+            assert!(
+                matches!(binding, Some(Binding::Insert(c)) if c.to_string() == digit),
+                "pavé numérique {digit}"
+            );
+        }
+    }
+
+    #[test]
+    fn numpad_digits_with_numlock_are_inserted_while_suggestions_open() {
+        let mut app = app_with(&[""]);
+        type_str(&mut app, "s");
+        assert!(app.suggest.is_open());
+        for (named, digit, code) in [
+            (Named::ArrowUp, "8", Code::Numpad8),
+            (Named::ArrowDown, "2", Code::Numpad2),
+        ] {
+            let binding = key_binding(&app)(numpad_press(named, digit, code));
+            assert!(
+                matches!(binding, Some(Binding::Insert(c)) if c.to_string() == digit),
+                "pavé numérique {digit}"
+            );
+        }
+    }
+
+    #[test]
+    fn real_page_keys_still_move_by_page() {
+        let app = app_with(&["1+1"]);
+        let binding = key_binding(&app)(KeyPress {
+            key: keyboard::Key::Named(Named::PageDown),
+            modified_key: keyboard::Key::Named(Named::PageDown),
+            physical_key: Physical::Code(Code::PageDown),
+            modifiers: Modifiers::empty(),
+            text: None,
+            status: text_editor::Status::Focused { is_hovered: false },
+        });
+        assert!(matches!(binding, Some(Binding::Sequence(_))));
     }
 
     #[test]
