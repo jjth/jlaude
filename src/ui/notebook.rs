@@ -5,14 +5,17 @@ use iced::advanced::widget::{Id, operate};
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::operation::AbsoluteOffset;
 use iced::widget::text::{LineHeight, Wrapping};
-use iced::widget::{Column, container, row, scrollable, space, stack, text, text_editor, tooltip};
-use iced::{Element, Length, Padding, Rectangle, Task, Theme, Vector};
+use iced::widget::{
+    Column, button, column, container, mouse_area, row, scrollable, space, stack, text,
+    text_editor, tooltip,
+};
+use iced::{Border, Element, Length, Padding, Rectangle, Task, Theme, Vector, mouse};
 
 use crate::engine::{LineResult, Outcome};
 use crate::format::format_display;
 
 use super::style::{self, FONT_SIZE, LINE_HEIGHT, MONO, MONO_SEMIBOLD, UI_FONT, colors_of};
-use super::{App, Message};
+use super::{App, Message, key_binding};
 
 /// Identifiant de l'éditeur (focus).
 pub const EDITOR: Id = Id::new("notebook-editor");
@@ -25,6 +28,8 @@ pub const PAD_Y: f32 = 8.0;
 pub const PAD_X: f32 = 16.0;
 /// Longueur maximale du message d'erreur court, avant `…`.
 pub const SHORT_ERROR_LEN: usize = 24;
+/// Largeur réservée, à gauche de chaque valeur, au bouton « Copier » du survol.
+pub const COPY_SLOT: f32 = 58.0;
 /// Texte d'invite de la dernière ligne vide.
 pub const PROMPT: &str = "Tapez un calcul…";
 
@@ -39,6 +44,14 @@ pub enum Cell {
     Error { short: String, full: String },
     /// Invite « Tapez un calcul… ».
     Prompt,
+}
+
+/// Nombre de lignes dont PageUp/PageDown déplacent le curseur, pour une zone
+/// visible de `viewport_height` pixels (au moins une).
+pub fn page_lines(viewport_height: f32) -> usize {
+    ((viewport_height / LINE_HEIGHT).floor() as usize)
+        .saturating_sub(1)
+        .max(1)
 }
 
 /// Construit les cellules de résultat, une par ligne.
@@ -105,6 +118,7 @@ pub fn pane(app: &App) -> Element<'_, Message> {
     let editor = text_editor(&app.content)
         .id(EDITOR)
         .on_action(Message::Edit)
+        .key_binding(key_binding(app))
         .font(MONO)
         .size(FONT_SIZE)
         .line_height(LineHeight::Absolute(LINE_HEIGHT.into()))
@@ -146,17 +160,36 @@ pub fn pane(app: &App) -> Element<'_, Message> {
     .padding(Padding::ZERO.top(PAD_Y).bottom(PAD_Y))
     .width(Length::Fill);
 
-    let results = Column::with_children(cells.into_iter().map(result_cell))
-        .padding(Padding {
-            top: PAD_Y,
-            bottom: PAD_Y,
-            left: 0.0,
-            right: PAD_X,
-        })
-        .width(Length::Shrink)
-        .align_x(Horizontal::Right);
+    let hovered = app.hovered;
+    let results = Column::with_children(
+        cells
+            .into_iter()
+            .enumerate()
+            .map(|(i, cell)| result_cell(cell, i, hovered == Some(i))),
+    )
+    .padding(Padding {
+        top: PAD_Y,
+        bottom: PAD_Y,
+        left: 0.0,
+        right: PAD_X,
+    })
+    .width(Length::Shrink)
+    .align_x(Horizontal::Right);
 
     let lines = stack![backdrop, row![editor, results].width(Length::Fill)].width(Length::Fill);
+
+    // Sous la dernière ligne, un clic place le curseur en fin de document.
+    let filler_height = (app.viewport_height.get() - editor_height(line_count) - 4.0).max(0.0);
+    let lines = column![
+        lines,
+        mouse_area(
+            space()
+                .width(Length::Fill)
+                .height(Length::Fixed(filler_height))
+        )
+        .interaction(mouse::Interaction::Text)
+        .on_press(Message::FocusEnd)
+    ];
 
     container(
         scrollable(lines)
@@ -171,18 +204,44 @@ pub fn pane(app: &App) -> Element<'_, Message> {
     .into()
 }
 
-/// Cellule de résultat d'une ligne, de hauteur `LINE_HEIGHT`.
-fn result_cell(cell: Cell) -> Element<'static, Message> {
+/// Cellule de résultat de la ligne `line`, de hauteur `LINE_HEIGHT`. Une valeur
+/// est cliquable (insertion) ; survolée, elle montre un bouton « Copier » dans
+/// l'espace qui lui est toujours réservé (la colonne ne change pas de largeur).
+fn result_cell(cell: Cell, line: usize, hovered: bool) -> Element<'static, Message> {
     let content: Element<'static, Message> = match cell {
         Cell::Blank | Cell::Prompt => space().into(),
-        Cell::Value(value) => text(value)
-            .font(MONO_SEMIBOLD)
-            .size(FONT_SIZE)
-            .wrapping(Wrapping::None)
-            .style(|theme: &Theme| text::Style {
-                color: Some(colors_of(theme).accent),
-            })
-            .into(),
+        Cell::Value(value) => {
+            let copy: Element<'static, Message> = if hovered {
+                button(text("Copier").font(UI_FONT).size(11.0))
+                    .on_press(Message::CopyLine(line))
+                    .padding([1, 6])
+                    .style(copy_style)
+                    .into()
+            } else {
+                space().into()
+            };
+            let value = text(value)
+                .font(MONO_SEMIBOLD)
+                .size(FONT_SIZE)
+                .wrapping(Wrapping::None)
+                .style(|theme: &Theme| text::Style {
+                    color: Some(colors_of(theme).accent),
+                });
+            let cell = row![container(copy).width(Length::Fixed(COPY_SLOT)), value]
+                .align_y(Vertical::Center);
+            tooltip(
+                mouse_area(cell)
+                    .on_press(Message::ResultClicked(line))
+                    .on_enter(Message::HoverResult(Some(line)))
+                    .on_exit(Message::HoverResult(None))
+                    .interaction(mouse::Interaction::Pointer),
+                container(text("Cliquer pour insérer").font(UI_FONT).size(13.0))
+                    .padding(8)
+                    .style(style::tooltip_box),
+                tooltip::Position::Top,
+            )
+            .into()
+        }
         Cell::Error { short, full } => tooltip(
             text(short)
                 .font(UI_FONT)
@@ -202,6 +261,25 @@ fn result_cell(cell: Cell) -> Element<'static, Message> {
         .height(Length::Fixed(LINE_HEIGHT))
         .align_y(Vertical::Center)
         .into()
+}
+
+/// Petit bouton « Copier » du survol d'un résultat.
+fn copy_style(theme: &Theme, status: button::Status) -> button::Style {
+    let c = colors_of(theme);
+    let bg = match status {
+        button::Status::Hovered | button::Status::Pressed => c.active_line,
+        _ => c.surface,
+    };
+    button::Style {
+        background: Some(bg.into()),
+        text_color: c.accent,
+        border: Border {
+            color: c.border,
+            width: 1.0,
+            radius: 4.0.into(),
+        },
+        ..button::Style::default()
+    }
 }
 
 /// Fait défiler le bloc-notes pour que la ligne `line` soit visible.
@@ -330,6 +408,13 @@ mod tests {
         assert_eq!(editor_height(1), LINE_HEIGHT + 2.0 * PAD_Y);
         assert_eq!(editor_height(40), 40.0 * LINE_HEIGHT + 2.0 * PAD_Y);
         assert_eq!(editor_height(0), LINE_HEIGHT + 2.0 * PAD_Y);
+    }
+
+    #[test]
+    fn page_lines_fits_viewport_minus_one() {
+        assert_eq!(page_lines(10.0 * LINE_HEIGHT + 5.0), 9);
+        assert_eq!(page_lines(0.0), 1);
+        assert_eq!(page_lines(LINE_HEIGHT), 1);
     }
 
     #[test]

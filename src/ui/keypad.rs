@@ -275,6 +275,21 @@ const KEY_HEIGHT_NARROW: f32 = 34.0;
 pub const WIDTH: f32 = 292.0;
 const SPACING: f32 = 6.0;
 
+/// Hauteur estimée du pavé (bouton de repli compris), pour calculer la place
+/// restant au bloc-notes quand le pavé est dessous.
+pub fn height(app: &App, narrow: bool) -> f32 {
+    const TOGGLE_HEIGHT: f32 = 28.0;
+    if app.keypad_collapsed {
+        return TOGGLE_HEIGHT;
+    }
+    let key = if narrow {
+        KEY_HEIGHT_NARROW
+    } else {
+        KEY_HEIGHT_WIDE
+    };
+    TOGGLE_HEIGHT + KEYS.len() as f32 * (key + SPACING)
+}
+
 /// Pavé complet : bouton de repli et, sauf repli, la grille de touches.
 pub fn view(app: &App, narrow: bool) -> Element<'_, Message> {
     let toggle_label = if app.keypad_collapsed {

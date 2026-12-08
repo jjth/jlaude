@@ -1,20 +1,25 @@
 //! Interface iced : fenêtre, thème et bloc-notes.
 
+pub mod actions;
 pub mod history;
 pub mod keypad;
 pub mod notebook;
 pub mod style;
 
+use std::cell::Cell;
 use std::sync::Arc;
 use std::time::Instant;
 
+use iced::keyboard::{self, Modifiers};
 use iced::theme::Mode;
 use iced::widget::operation::{self, AbsoluteOffset};
-use iced::widget::text_editor::{self, Action, Edit, Motion, Position};
+use iced::widget::text_editor::{self, Action, Binding, Cursor, Edit, KeyPress, Motion, Position};
 use iced::widget::{column, container, responsive, row};
 use iced::{Element, Length, Size, Subscription, Task, Theme, system, window};
 
-use crate::engine::{AngleMode, LineResult, evaluate_notebook};
+use crate::catalog::{self, Command, Key, KeyChord, Suggestion};
+use crate::engine::{AngleMode, LineResult, Outcome, evaluate_notebook};
+use crate::format::format_plain;
 use crate::persist::{self, Loaded, SavedState};
 use history::{EditKind, History, Snapshot};
 use keypad::KeyAction;
@@ -24,11 +29,17 @@ use style::{FONT_FILES, MIN_SIZE, NARROW_BREAKPOINT, UI_FONT};
 /// (une cran de molette vaut 4 lignes : 60 px, comme le `scrollable`).
 const WHEEL_LINE_PX: f32 = 15.0;
 
+/// Marge autour du contenu de la fenêtre.
+const WINDOW_PADDING: f32 = 16.0;
+/// Hauteur estimée (marges, en-tête, barre d'actions) à retirer de la fenêtre
+/// pour obtenir la zone visible du bloc-notes. Légèrement par excès : mieux
+/// vaut une zone cliquable un peu courte qu'un défilement superflu.
+const NOTEBOOK_CHROME_HEIGHT: f32 = 150.0;
+
 /// État de l'application.
 ///
-/// Les champs propres aux tâches suivantes (aide, touche 2nde, suggestions,
-/// résultat survolé, chemin de sauvegarde, premier lancement, macOS) seront
-/// ajoutés par ces tâches.
+/// Les champs propres aux tâches suivantes (aide, chemin de sauvegarde,
+/// premier lancement) seront ajoutés par ces tâches.
 pub struct App {
     content: text_editor::Content,
     results: Vec<LineResult>,
@@ -43,6 +54,16 @@ pub struct App {
     /// Instant de la dernière modification non sauvegardée (lu par la
     /// sauvegarde automatique, tâche 14).
     dirty_since: Option<Instant>,
+    /// Plateforme macOS : raccourcis affichés avec ⌘.
+    mac: bool,
+    /// Ligne dont le résultat est survolé.
+    hovered: Option<usize>,
+    /// Suggestions d'autocomplétion en cours (remplies par la tâche 13).
+    suggestions: Vec<Suggestion>,
+    /// Hauteur estimée de la zone visible du bloc-notes, mise à jour par la
+    /// vue (pour le défilement par page et la zone cliquable sous la dernière
+    /// ligne).
+    viewport_height: Cell<f32>,
 }
 
 /// Messages de l'interface ; chaque tâche UI y ajoute ses variantes.
@@ -58,6 +79,16 @@ pub enum Message {
     ToggleKeypad,
     /// Le thème clair/sombre du système a changé.
     ThemeChanged(Mode),
+    /// Commande d'un bouton de la barre d'actions ou d'un raccourci.
+    Command(Command),
+    /// Clic sur le résultat de la ligne : insère sa valeur au curseur.
+    ResultClicked(usize),
+    /// Copie le résultat de la ligne dans le presse-papiers.
+    CopyLine(usize),
+    /// Survol du résultat d'une ligne.
+    HoverResult(Option<usize>),
+    /// Clic sous la dernière ligne : focus et curseur en fin de document.
+    FocusEnd,
     /// Battement périodique (sauvegarde automatique, tâche 14).
     Tick,
 }
@@ -98,6 +129,72 @@ fn edit_kind(action: &Action) -> Option<EditKind> {
     }
 }
 
+/// Combinaison de touches correspondant à un appui, pour interroger le
+/// catalogue des raccourcis.
+fn chord(
+    key: &keyboard::Key,
+    physical: keyboard::key::Physical,
+    modifiers: Modifiers,
+    text: Option<&str>,
+) -> Option<KeyChord> {
+    let key = match key {
+        keyboard::Key::Named(keyboard::key::Named::F1) => Key::F1,
+        keyboard::Key::Named(keyboard::key::Named::Tab) => Key::Tab,
+        keyboard::Key::Named(keyboard::key::Named::Escape) => Key::Escape,
+        keyboard::Key::Named(keyboard::key::Named::Backspace) => Key::Backspace,
+        _ if text == Some("?") => Key::Char('?'),
+        other => Key::Char(other.to_latin(physical)?.to_lowercase().next()?),
+    };
+    Some(KeyChord {
+        key,
+        command: modifiers.command(),
+        shift: modifiers.shift(),
+    })
+}
+
+/// Traduit un appui de touche : les raccourcis du catalogue passent avant le
+/// comportement par défaut de l'éditeur (Ctrl+Maj+C copie le résultat, non la
+/// sélection). Tab et Échap ne valent que s'il y a des suggestions.
+fn key_binding(app: &App) -> impl Fn(KeyPress) -> Option<Binding<Message>> + use<> {
+    let has_suggestions = !app.suggestions.is_empty();
+    let page = notebook::page_lines(app.viewport_height.get());
+    move |press: KeyPress| {
+        if !matches!(press.status, text_editor::Status::Focused { .. }) {
+            return None;
+        }
+        let found = chord(
+            &press.key,
+            press.physical_key,
+            press.modifiers,
+            press.text.as_deref(),
+        )
+        .and_then(|c| catalog::command_for(&c));
+        if let Some(cmd) = found
+            && (has_suggestions || !matches!(cmd, Command::AcceptSuggestion | Command::Dismiss))
+        {
+            return Some(Binding::Custom(Message::Command(cmd)));
+        }
+        // Page précédente/suivante : l'éditeur occupe toute la hauteur du
+        // document, son propre « page » irait au début ou à la fin.
+        if !press.modifiers.command() && !press.modifiers.alt() {
+            let direction = match press.key {
+                keyboard::Key::Named(keyboard::key::Named::PageUp) => Some(Motion::Up),
+                keyboard::Key::Named(keyboard::key::Named::PageDown) => Some(Motion::Down),
+                _ => None,
+            };
+            if let Some(motion) = direction {
+                let step = if press.modifiers.shift() {
+                    Binding::Select(motion)
+                } else {
+                    Binding::Move(motion)
+                };
+                return Some(Binding::Sequence(vec![step; page]));
+            }
+        }
+        Binding::from_key_press(press)
+    }
+}
+
 impl App {
     fn new(saved: &SavedState) -> Self {
         let mut content = text_editor::Content::with_text(&saved.lines.join("\n"));
@@ -111,6 +208,10 @@ impl App {
             history: History::new(),
             theme_mode: Mode::Light,
             dirty_since: None,
+            mac: cfg!(target_os = "macos"),
+            hovered: None,
+            suggestions: Vec::new(),
+            viewport_height: Cell::new(0.0),
         };
         app.reevaluate();
         app
@@ -158,7 +259,93 @@ impl App {
                 self.theme_mode = mode;
                 Task::none()
             }
+            Message::Command(cmd) => self.run_command(cmd),
+            Message::ResultClicked(line) => match self.result_text(line) {
+                Some(value) => self.update(Message::InsertText(value)),
+                None => Task::none(),
+            },
+            Message::CopyLine(line) => match self.result_text(line) {
+                Some(value) => Task::batch([
+                    iced::clipboard::write(value),
+                    operation::focus(notebook::EDITOR),
+                ]),
+                None => Task::none(),
+            },
+            Message::HoverResult(line) => {
+                self.hovered = line;
+                Task::none()
+            }
+            Message::FocusEnd => {
+                self.apply_edit(Action::Move(Motion::DocumentEnd));
+                Task::batch([
+                    operation::focus(notebook::EDITOR),
+                    notebook::reveal_line(self.cursor_line()),
+                ])
+            }
             Message::Tick => Task::none(),
+        }
+    }
+
+    /// Exécute une commande (bouton ou raccourci), puis rend le focus à l'éditeur.
+    fn run_command(&mut self, cmd: Command) -> Task<Message> {
+        let mut tasks = vec![operation::focus(notebook::EDITOR)];
+        match cmd {
+            Command::Undo => {
+                let current = self.snapshot();
+                if let Some(previous) = self.history.undo(current) {
+                    self.restore(previous);
+                }
+            }
+            Command::Redo => {
+                let current = self.snapshot();
+                if let Some(next) = self.history.redo(current) {
+                    self.restore(next);
+                }
+            }
+            Command::ToggleAngle => {
+                self.angle = match self.angle {
+                    AngleMode::Deg => AngleMode::Rad,
+                    AngleMode::Rad => AngleMode::Deg,
+                };
+                self.reevaluate();
+                self.dirty_since = Some(Instant::now());
+            }
+            Command::CopyResult => {
+                if let Some(value) = self.result_text(self.cursor_line()) {
+                    tasks.push(iced::clipboard::write(value));
+                }
+            }
+            Command::ClearNotebook => {
+                // Passe par `apply_edit` : l'effacement s'annule d'un coup.
+                self.apply_edit(Action::SelectAll);
+                self.apply_edit(Action::Edit(Edit::Backspace));
+            }
+            // Aide : tâche 13. Suggestions : tâche 13.
+            Command::ToggleHelp | Command::AcceptSuggestion | Command::Dismiss => {}
+        }
+        tasks.push(notebook::reveal_line(self.cursor_line()));
+        Task::batch(tasks)
+    }
+
+    /// Remplace le document par un instantané de l'historique.
+    fn restore(&mut self, snapshot: Snapshot) {
+        self.content = text_editor::Content::with_text(&snapshot.text);
+        self.content.move_to(Cursor {
+            position: Position {
+                line: snapshot.line,
+                column: snapshot.column,
+            },
+            selection: None,
+        });
+        self.reevaluate();
+        self.dirty_since = Some(Instant::now());
+    }
+
+    /// Texte brut (`format_plain`) du résultat de la ligne, s'il y en a un.
+    fn result_text(&self, line: usize) -> Option<String> {
+        match &self.results.get(line)?.outcome {
+            Outcome::Value(n) => Some(format_plain(n)),
+            _ => None,
         }
     }
 
@@ -186,13 +373,28 @@ impl App {
         responsive(move |size| {
             let narrow = size.width < NARROW_BREAKPOINT;
             let pad = keypad::view(self, narrow);
-            let body: Element<'_, Message> = if narrow {
-                column![notebook::pane(self), pad].spacing(12).into()
+            let inner = size.width - 2.0 * WINDOW_PADDING;
+            let (notebook_width, notebook_height) = if narrow {
+                (inner, size.height - keypad::height(self, true) - 12.0)
             } else {
-                row![notebook::pane(self), pad].spacing(12).into()
+                (inner - keypad::WIDTH - 12.0, size.height)
+            };
+            self.viewport_height
+                .set(notebook_height - NOTEBOOK_CHROME_HEIGHT);
+            let left = column![
+                actions::header(self),
+                actions::bar(self, notebook_width),
+                notebook::pane(self)
+            ]
+            .spacing(8)
+            .width(Length::Fill);
+            let body: Element<'_, Message> = if narrow {
+                column![left, pad].spacing(12).into()
+            } else {
+                row![left, pad].spacing(12).into()
             };
             container(body)
-                .padding(16)
+                .padding(WINDOW_PADDING)
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .style(style::window_background)
@@ -226,6 +428,11 @@ impl App {
         let before = kind.map(|_| self.snapshot());
         self.content.perform(action);
         if let (Some(kind), Some(before)) = (kind, before) {
+            // Retour arrière en début de document, Suppr en fin, collage
+            // vide… : texte inchangé, donc ni étape d'annulation, ni calcul.
+            if self.content.text() == before.text {
+                return;
+            }
             let now = Instant::now();
             self.history.record(before, kind, now);
             // Un simple déplacement ne change pas les valeurs : seule la
@@ -251,6 +458,72 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use iced::keyboard::key::{Code, Named, Physical};
+
+    fn character(c: &str) -> keyboard::Key {
+        keyboard::Key::Character(c.into())
+    }
+
+    #[test]
+    fn chord_from_keypress() {
+        let ctrl_shift = Modifiers::CTRL | Modifiers::SHIFT;
+        assert_eq!(
+            chord(
+                &character("z"),
+                Physical::Code(Code::KeyZ),
+                ctrl_shift,
+                None
+            ),
+            Some(KeyChord {
+                key: Key::Char('z'),
+                command: true,
+                shift: true
+            })
+        );
+        assert_eq!(
+            chord(
+                &keyboard::Key::Named(Named::F1),
+                Physical::Code(Code::F1),
+                Modifiers::empty(),
+                None
+            ),
+            Some(KeyChord {
+                key: Key::F1,
+                command: false,
+                shift: false
+            })
+        );
+        assert_eq!(
+            chord(
+                &character("?"),
+                Physical::Code(Code::Comma),
+                Modifiers::SHIFT,
+                Some("?")
+            )
+            .map(|c| c.key),
+            Some(Key::Char('?'))
+        );
+        // Disposition non latine : la touche physique donne la lettre.
+        assert_eq!(
+            chord(
+                &character("я"),
+                Physical::Code(Code::KeyZ),
+                Modifiers::CTRL,
+                None
+            )
+            .map(|c| c.key),
+            Some(Key::Char('z'))
+        );
+        assert_eq!(
+            chord(
+                &keyboard::Key::Named(Named::ArrowUp),
+                Physical::Code(Code::ArrowUp),
+                Modifiers::empty(),
+                None
+            ),
+            None
+        );
+    }
 
     fn app_with(lines: &[&str]) -> App {
         let saved = SavedState {
@@ -374,5 +647,125 @@ mod tests {
         let _ = app.update(Message::InsertText("(30)".to_string()));
         assert_eq!(app.content.text(), "sin(30)");
         assert_eq!(app.results.len(), 1);
+    }
+
+    fn type_text(app: &mut App, text: &str) {
+        for c in text.chars() {
+            app.apply_edit(Action::Edit(Edit::Insert(c)));
+        }
+    }
+
+    #[test]
+    fn undo_restores_text_and_cursor_then_redo() {
+        let mut app = app_with(&["1+1", ""]);
+        type_text(&mut app, "2*3");
+        assert_eq!(app.content.text(), "1+1\n2*3");
+        let _ = app.update(Message::Command(Command::Undo));
+        assert_eq!(app.content.text(), "1+1\n");
+        let cursor = app.content.cursor();
+        assert_eq!((cursor.position.line, cursor.position.column), (1, 0));
+        assert_eq!(app.results.len(), 2);
+        assert!(app.history.can_redo());
+        let _ = app.update(Message::Command(Command::Redo));
+        assert_eq!(app.content.text(), "1+1\n2*3");
+        let cursor = app.content.cursor();
+        assert_eq!((cursor.position.line, cursor.position.column), (1, 3));
+        assert!(!app.history.can_redo());
+    }
+
+    #[test]
+    fn typing_burst_is_one_undo_step() {
+        let mut app = app_with(&[""]);
+        type_text(&mut app, "12345");
+        let _ = app.update(Message::Command(Command::Undo));
+        assert_eq!(app.content.text(), "");
+        assert!(!app.history.can_undo());
+    }
+
+    #[test]
+    fn clear_notebook_then_undo_restores() {
+        let mut app = app_with(&["1+1", "2*3", "ans"]);
+        let _ = app.update(Message::Command(Command::ClearNotebook));
+        assert_eq!(app.content.text(), "");
+        assert_eq!(app.results.len(), 1);
+        let _ = app.update(Message::Command(Command::Undo));
+        assert_eq!(app.content.text(), "1+1\n2*3\nans");
+        assert_eq!(app.results.len(), 3);
+    }
+
+    #[test]
+    fn result_click_inserts_plain_value_at_cursor() {
+        let mut app = app_with(&["1234567,89 * 1", "x"]);
+        app.apply_edit(Action::Move(Motion::Down));
+        app.apply_edit(Action::Move(Motion::End));
+        let _ = app.update(Message::ResultClicked(0));
+        assert_eq!(app.content.text(), "1234567,89 * 1\nx1234567,89");
+        let _ = app.update(Message::ResultClicked(5));
+        assert_eq!(app.content.text(), "1234567,89 * 1\nx1234567,89");
+    }
+
+    #[test]
+    fn result_text_is_plain_for_values_only() {
+        let app = app_with(&["12 * (3 + 4)", "1/0", ""]);
+        assert_eq!(app.result_text(0), Some("84".to_string()));
+        assert_eq!(app.result_text(1), None);
+        assert_eq!(app.result_text(2), None);
+    }
+
+    #[test]
+    fn noop_edits_record_nothing() {
+        let mut app = app_with(&["12"]);
+        app.apply_edit(Action::Move(Motion::DocumentStart));
+        app.apply_edit(Action::Edit(Edit::Backspace));
+        app.apply_edit(Action::Move(Motion::DocumentEnd));
+        app.apply_edit(Action::Edit(Edit::Delete));
+        app.apply_edit(Action::Edit(Edit::Paste(Arc::new(String::new()))));
+        assert!(!app.history.can_undo());
+        assert!(app.dirty_since.is_none());
+        assert_eq!(app.content.text(), "12");
+    }
+
+    #[test]
+    fn toggle_angle_changes_results() {
+        let mut app = app_with(&["sin(90)"]);
+        let before = app.result_text(0);
+        let _ = app.update(Message::Command(Command::ToggleAngle));
+        assert_eq!(app.angle, AngleMode::Rad);
+        assert_ne!(app.result_text(0), before);
+        let _ = app.update(Message::Command(Command::ToggleAngle));
+        assert_eq!(app.angle, AngleMode::Deg);
+        assert_eq!(app.result_text(0), before);
+    }
+
+    #[test]
+    fn button_enabled_states_follow_state() {
+        let mut app = app_with(&["1+1"]);
+        assert!(!actions::enabled(&app, Command::Undo));
+        assert!(actions::enabled(&app, Command::CopyResult));
+        assert!(actions::enabled(&app, Command::ClearNotebook));
+        type_text(&mut app, "5");
+        assert!(actions::enabled(&app, Command::Undo));
+        assert!(!actions::enabled(&app, Command::Redo));
+        let _ = app.update(Message::Command(Command::ClearNotebook));
+        assert!(!actions::enabled(&app, Command::ClearNotebook));
+        assert!(!actions::enabled(&app, Command::CopyResult));
+    }
+
+    #[test]
+    fn focus_end_moves_cursor_to_end() {
+        let mut app = app_with(&["1", "2", "3"]);
+        app.apply_edit(Action::Move(Motion::DocumentStart));
+        let _ = app.update(Message::FocusEnd);
+        assert_eq!(app.cursor_line(), 2);
+        assert!(!app.history.can_undo());
+    }
+
+    #[test]
+    fn hover_tracks_line() {
+        let mut app = app_with(&["1"]);
+        let _ = app.update(Message::HoverResult(Some(0)));
+        assert_eq!(app.hovered, Some(0));
+        let _ = app.update(Message::HoverResult(None));
+        assert_eq!(app.hovered, None);
     }
 }
