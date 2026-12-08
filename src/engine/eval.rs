@@ -10,6 +10,18 @@ use crate::catalog::{self, Arity};
 /// Valeur d'une ligne précédente : le nombre, ou l'indice de la ligne en erreur.
 type Slot = Result<Num, usize>;
 
+/// Applique un opérateur binaire.
+fn apply(op: BinOp, a: &Num, b: &Num) -> Result<Num, CalcError> {
+    match op {
+        BinOp::Add => a.add(b),
+        BinOp::Sub => a.sub(b),
+        BinOp::Mul => a.mul(b),
+        BinOp::Div => a.div(b),
+        BinOp::Mod => math::modulo(a, b),
+        BinOp::Pow => math::pow(a, b),
+    }
+}
+
 /// État accumulé au fil des lignes.
 struct Context {
     mode: AngleMode,
@@ -43,24 +55,23 @@ impl Context {
             Expr::Var(name) => self
                 .lookup(name)
                 .unwrap_or_else(|| Err(CalcError::UnknownVariable(name.clone()))),
+            // Nom inconnu devant `(` : faute de frappe sur une fonction si
+            // une fonction est assez proche, sinon variable non définie.
             Expr::VarParen(name) => self.lookup(name).unwrap_or_else(|| {
-                Err(CalcError::UnknownFunction {
-                    name: name.clone(),
-                    suggestion: catalog::did_you_mean(name).map(str::to_string),
+                Err(match catalog::did_you_mean_function(name) {
+                    Some(s) => CalcError::UnknownFunction {
+                        name: name.clone(),
+                        suggestion: Some(s.to_string()),
+                    },
+                    None => CalcError::UnknownVariable(name.clone()),
                 })
             }),
             Expr::Neg(a) => Ok(self.eval(a)?.neg()),
-            Expr::Bin(op, a, b) => {
-                let (a, b) = (self.eval(a)?, self.eval(b)?);
-                match op {
-                    BinOp::Add => a.add(&b),
-                    BinOp::Sub => a.sub(&b),
-                    BinOp::Mul => a.mul(&b),
-                    BinOp::Div => a.div(&b),
-                    BinOp::Mod => math::modulo(&a, &b),
-                    BinOp::Pow => math::pow(&a, &b),
-                }
-            }
+            Expr::Bin(op, a, b) => apply(*op, &self.eval(a)?, &self.eval(b)?),
+            // Pli à gauche, une opération (et son annulation) par étape.
+            Expr::Chain(first, rest) => rest.iter().try_fold(self.eval(first)?, |acc, (op, e)| {
+                apply(*op, &acc, &self.eval(e)?)
+            }),
             Expr::Fact(a) => math::factorial(&self.eval(a)?),
             Expr::Percent(a) => math::percent(&self.eval(a)?),
             Expr::Call(name, args) => self.call(name, args),
@@ -323,10 +334,7 @@ mod tests {
         );
         assert_eq!(
             err("zzzzzz(3)"),
-            CalcError::UnknownFunction {
-                name: "zzzzzz".into(),
-                suggestion: None
-            }
+            CalcError::UnknownVariable("zzzzzz".into())
         );
         assert_eq!(err("ans + 1"), CalcError::NoPreviousResult);
         assert_eq!(err("12 * ("), CalcError::Incomplete);
@@ -361,6 +369,45 @@ mod tests {
         assert_eq!(err("sqrt(1; 2)"), wrong_args("sqrt"));
         assert_eq!(err("log(1; 2; 3)"), wrong_args("log"));
         assert_eq!(err("round(1; 2; 3)"), wrong_args("round"));
+        assert_eq!(err("sin()"), wrong_args("sin"));
+        assert_eq!(err("round()"), wrong_args("round"));
+        assert_eq!(err("log()"), wrong_args("log"));
+    }
+
+    #[test]
+    fn variable_inconnue_devant_parenthese() {
+        for name in ["x", "a", "tva"] {
+            assert_eq!(
+                err(&format!("{name}(2)")),
+                CalcError::UnknownVariable(name.into())
+            );
+        }
+        assert_eq!(
+            err("sni(30)"),
+            CalcError::UnknownFunction {
+                name: "sni".into(),
+                suggestion: Some("sin".into())
+            }
+        );
+        assert_eq!(
+            err("sqr(4)"),
+            CalcError::UnknownFunction {
+                name: "sqr".into(),
+                suggestion: Some("sqrt".into())
+            }
+        );
+    }
+
+    #[test]
+    fn chaines_longues() {
+        assert_eq!(val(&format!("1{}", "+1".repeat(100_000))), n("100001"));
+        assert_eq!(val(&format!("1{}", "*1".repeat(100_000))), n("1"));
+        assert_eq!(val(&format!("1{}", "(1)".repeat(100_000))), n("1"));
+        // Pli à gauche, annulation à chaque étape.
+        assert_eq!(val("10 - 2 - 3"), n("5"));
+        assert_eq!(val("8 / 2 / 2"), n("2"));
+        assert!(val("1/3*3 - 1").is_zero());
+        assert!(val("0,1 + 0,2 - 0,3").is_zero());
     }
 
     #[test]
@@ -419,7 +466,6 @@ mod tests {
         let deep_neg = format!("{}1", "-".repeat(100_000));
         let deep_pow = format!("{}2", "2^".repeat(100_000));
         let deep_sqrt = format!("{}2", "√".repeat(100_000));
-        let long_sum = format!("1{}", "+1".repeat(100_000));
         let long_fact = format!("1{}", "!".repeat(100_000));
         let deep_call = format!("{}1{}", "abs(".repeat(100_000), ")".repeat(100_000));
         for src in [
@@ -427,7 +473,6 @@ mod tests {
             deep_neg,
             deep_pow,
             deep_sqrt,
-            long_sum,
             long_fact,
             deep_call,
         ] {
@@ -437,7 +482,6 @@ mod tests {
         let ok = format!("{}1{}", "(".repeat(200), ")".repeat(200));
         assert_eq!(val(&ok), n("1"));
         assert_eq!(val(&format!("{}1", "-".repeat(200))), n("1"));
-        assert_eq!(val(&format!("1{}", "+1".repeat(200))), n("201"));
     }
 
     #[test]

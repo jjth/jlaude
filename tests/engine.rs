@@ -113,6 +113,17 @@ fn huge_inputs_fast() {
     assert!(t.elapsed().as_millis() < 100 * 3 * 10); // marge debug ×10
 }
 #[test]
+fn long_chain_and_unknown_names() {
+    assert_eq!(show("x(2)"), "ERR Variable inconnue : x");
+    assert_eq!(show("sin()"), "ERR Nombre d'arguments incorrect : sin(x)");
+    assert_eq!(
+        show("round()"),
+        "ERR Nombre d'arguments incorrect : round(x; décimales)"
+    );
+    let r = evaluate_notebook(&[&format!("1{}", "+1".repeat(100_000))], AngleMode::Deg);
+    assert!(matches!(r[0].outcome, Outcome::Value(_)));
+}
+#[test]
 fn too_complex() {
     assert_eq!(show(&"(".repeat(100_000)), "ERR Expression trop complexe");
     assert_eq!(

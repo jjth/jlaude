@@ -30,7 +30,11 @@ pub(crate) enum Expr {
     /// implicite s'il est défini, « Fonction inconnue » sinon.
     VarParen(String),
     Neg(Box<Expr>),
+    /// Puissance (seul opérateur binaire hors chaîne).
     Bin(BinOp, Box<Expr>, Box<Expr>),
+    /// Suite d'opérations de même priorité (`+ -` ou `* / mod`), évaluée
+    /// de gauche à droite : une longue chaîne n'approfondit pas l'arbre.
+    Chain(Box<Expr>, Vec<(BinOp, Expr)>),
     Fact(Box<Expr>),
     Percent(Box<Expr>),
     Call(String, Vec<Expr>),
@@ -52,6 +56,16 @@ fn node(e: Expr, child: usize) -> Result<Node, CalcError> {
         Err(CalcError::TooComplex)
     } else {
         Ok((e, child + 1))
+    }
+}
+
+/// Regroupe `first op₁ e₁ op₂ e₂ …` en un seul nœud ; `child` est la
+/// profondeur maximale des opérandes, quelle que soit la longueur.
+fn chain(first: Expr, rest: Vec<(BinOp, Expr)>, child: usize) -> Result<Node, CalcError> {
+    if rest.is_empty() {
+        Ok((first, child))
+    } else {
+        node(Expr::Chain(Box::new(first), rest), child)
     }
 }
 
@@ -125,21 +139,24 @@ impl Parser {
     }
 
     fn sum(&mut self) -> Result<Node, CalcError> {
-        let (mut left, mut d) = self.term()?;
+        let (first, mut d) = self.term()?;
+        let mut rest = Vec::new();
         loop {
             let op = match self.peek() {
                 Some(Tok::Plus) => BinOp::Add,
                 Some(Tok::Minus) => BinOp::Sub,
-                _ => return Ok((left, d)),
+                _ => return chain(first, rest, d),
             };
             self.bump();
             let (right, dr) = self.term()?;
-            (left, d) = node(Expr::Bin(op, Box::new(left), Box::new(right)), d.max(dr))?;
+            rest.push((op, right));
+            d = d.max(dr);
         }
     }
 
     fn term(&mut self) -> Result<Node, CalcError> {
-        let (mut left, mut d) = self.unary()?;
+        let (first, mut d) = self.unary()?;
+        let mut rest = Vec::new();
         loop {
             let prev_is_num = self.pos > 0 && matches!(self.toks[self.pos - 1].0, Tok::Num(_));
             let op = match self.peek() {
@@ -157,10 +174,11 @@ impl Parser {
                 }
                 Some(Tok::Ident(_) | Tok::LParen | Tok::Sqrt) => BinOp::Mul,
                 Some(Tok::Num(_)) if !prev_is_num => BinOp::Mul,
-                _ => return Ok((left, d)),
+                _ => return chain(first, rest, d),
             };
             let (right, dr) = self.unary()?;
-            (left, d) = node(Expr::Bin(op, Box::new(left), Box::new(right)), d.max(dr))?;
+            rest.push((op, right));
+            d = d.max(dr);
         }
     }
 
@@ -215,6 +233,12 @@ impl Parser {
                         });
                     }
                     self.bump();
+                    // `f()` : appel sans argument, refusé à l'évaluation
+                    // (« Nombre d'arguments incorrect »).
+                    if self.peek() == Some(&Tok::RParen) {
+                        self.bump();
+                        return Ok((Expr::Call(name, Vec::new()), 1));
+                    }
                     self.nested(|p| {
                         let (first, mut d) = p.sum()?;
                         let mut args = vec![first];
@@ -285,23 +309,28 @@ pub(crate) fn assign_target(src: &str) -> Option<String> {
 mod tests {
     use super::*;
 
+    fn op_char(op: BinOp) -> char {
+        match op {
+            BinOp::Add => '+',
+            BinOp::Sub => '-',
+            BinOp::Mul => '*',
+            BinOp::Div => '/',
+            BinOp::Mod => '%',
+            BinOp::Pow => '^',
+        }
+    }
+
     fn show(e: &Expr) -> String {
         match e {
             Expr::Num(n) => n.raw().to_string(),
             Expr::Var(v) => v.clone(),
             Expr::VarParen(v) => format!("{v}?"),
             Expr::Neg(a) => format!("-({})", show(a)),
-            Expr::Bin(op, a, b) => {
-                let c = match op {
-                    BinOp::Add => '+',
-                    BinOp::Sub => '-',
-                    BinOp::Mul => '*',
-                    BinOp::Div => '/',
-                    BinOp::Mod => '%',
-                    BinOp::Pow => '^',
-                };
-                format!("({}{}{})", show(a), c, show(b))
-            }
+            Expr::Bin(op, a, b) => format!("({}{}{})", show(a), op_char(*op), show(b)),
+            // Affichée comme le pli à gauche qu'elle représente.
+            Expr::Chain(first, rest) => rest.iter().fold(show(first), |acc, (op, e)| {
+                format!("({}{}{})", acc, op_char(*op), show(e))
+            }),
             Expr::Fact(a) => format!("fact({})", show(a)),
             Expr::Percent(a) => format!("pct({})", show(a)),
             Expr::Call(n, args) => {
@@ -380,6 +409,13 @@ mod tests {
     }
 
     #[test]
+    fn chaines_et_appels_vides() {
+        assert_eq!(p("1-2+3*4/5"), "((1-2)+((3*4)/5))");
+        assert_eq!(p("sin()"), "sin[]");
+        assert_eq!(p("round()"), "round[]");
+    }
+
+    #[test]
     fn identifiant_suivi_de_parenthese() {
         assert_eq!(p("sni(30)"), "(sni?*30)");
         assert_eq!(p("x(2)^2"), "(x?*(2^2))");
@@ -416,11 +452,10 @@ mod tests {
             err(&format!("{}1", "-".repeat(100_000))),
             CalcError::TooComplex
         );
-        assert!(parse(&format!("1{}", "+1".repeat(MAX_DEPTH))).is_ok());
-        assert_eq!(
-            err(&format!("1{}", "+1".repeat(MAX_DEPTH + 1))),
-            CalcError::TooComplex
-        );
+        // Les chaînes plates ne comptent pas comme de l'imbrication.
+        assert!(parse(&format!("1{}", "+1".repeat(100_000))).is_ok());
+        assert!(parse(&format!("1{}", "*2".repeat(100_000))).is_ok());
+        assert!(parse(&format!("1{}", "(2)".repeat(100_000))).is_ok());
         assert_eq!(
             err(&format!("1{}", "!".repeat(100_000))),
             CalcError::TooComplex

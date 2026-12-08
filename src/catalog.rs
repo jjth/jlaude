@@ -146,6 +146,45 @@ pub fn did_you_mean(name: &str) -> Option<&'static str> {
         .map(|(_, n)| n)
 }
 
+/// Distance d'édition où l'échange de deux lettres voisines compte pour 1.
+fn transposition_distance(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    let mut d = vec![vec![0usize; b.len() + 1]; a.len() + 1];
+    for (i, row) in d.iter_mut().enumerate() {
+        row[0] = i;
+    }
+    for (j, cell) in d[0].iter_mut().enumerate() {
+        *cell = j;
+    }
+    for i in 1..=a.len() {
+        for j in 1..=b.len() {
+            let cost = usize::from(a[i - 1] != b[j - 1]);
+            let mut v = (d[i - 1][j] + 1)
+                .min(d[i][j - 1] + 1)
+                .min(d[i - 1][j - 1] + cost);
+            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                v = v.min(d[i - 2][j - 2] + 1);
+            }
+            d[i][j] = v;
+        }
+    }
+    d[a.len()][b.len()]
+}
+
+/// Fonction la plus proche de `name`, uniquement si elle est assez proche
+/// pour sa longueur (distance ≤ 1 jusqu'à 3 lettres, ≤ 2 au-delà ; un
+/// échange de lettres voisines compte pour 1). Les constantes sont exclues.
+pub fn did_you_mean_function(name: &str) -> Option<&'static str> {
+    let max = if name.chars().count() <= 3 { 1 } else { 2 };
+    FUNCTIONS
+        .iter()
+        .map(|f| (transposition_distance(name, f.name), f.name))
+        .filter(|(d, _)| *d <= max)
+        .min_by_key(|(d, _)| *d)
+        .map(|(_, n)| n)
+}
+
 /// Une proposition de complétion.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Suggestion {
@@ -424,6 +463,19 @@ mod tests {
         assert!(!is_reserved("tva"));
         assert_eq!(did_you_mean("sni"), Some("sin"));
         assert_eq!(did_you_mean("zzzz"), None);
+    }
+
+    #[test]
+    fn suggestion_de_fonction() {
+        assert_eq!(did_you_mean_function("sni"), Some("sin"));
+        assert_eq!(did_you_mean_function("sqr"), Some("sqrt"));
+        assert_eq!(did_you_mean_function("roudn"), Some("round"));
+        assert_eq!(did_you_mean_function("cosine"), None);
+        // Noms courts : pas de suggestion lointaine, jamais une constante.
+        assert_eq!(did_you_mean_function("x"), None);
+        assert_eq!(did_you_mean_function("a"), None);
+        assert_eq!(did_you_mean_function("tva"), None);
+        assert_eq!(did_you_mean_function("pu"), None);
     }
 
     #[test]
