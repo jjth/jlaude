@@ -3,6 +3,7 @@
 use crate::engine::AngleMode;
 use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 /// Version courante du format de fichier.
@@ -37,6 +38,24 @@ impl Default for SavedState {
     }
 }
 
+/// Seul champ obligatoire du fichier : sans lui (fichier vide ou tronqué),
+/// le fichier est considéré comme corrompu. Les autres champs manquants
+/// prennent leur valeur par défaut.
+#[derive(Deserialize)]
+struct Version {
+    format_version: u32,
+}
+
+/// Analyse le contenu d'un fichier de sauvegarde ; `None` s'il est invalide,
+/// sans version, ou d'une version future.
+fn parse(text: &str) -> Option<SavedState> {
+    let version = toml::from_str::<Version>(text).ok()?.format_version;
+    if version > FORMAT_VERSION {
+        return None;
+    }
+    toml::from_str::<SavedState>(text).ok()
+}
+
 /// Résultat du chargement.
 pub enum Loaded {
     FirstLaunch(SavedState),
@@ -59,8 +78,7 @@ pub fn load(path: &Path) -> Loaded {
     }
     let parsed = std::fs::read_to_string(path)
         .ok()
-        .and_then(|text| toml::from_str::<SavedState>(&text).ok())
-        .filter(|s| s.format_version <= FORMAT_VERSION);
+        .and_then(|text| parse(&text));
     match parsed {
         Some(s) => Loaded::Restored(s),
         None => {
@@ -73,7 +91,8 @@ pub fn load(path: &Path) -> Loaded {
     }
 }
 
-/// Enregistre l'état de façon atomique.
+/// Enregistre l'état de façon atomique : écriture complète et synchronisée
+/// sur le disque d'un fichier `.tmp`, puis renommage.
 pub fn save(path: &Path, s: &SavedState) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
@@ -82,7 +101,10 @@ pub fn save(path: &Path, s: &SavedState) -> std::io::Result<()> {
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(".tmp");
     let tmp = PathBuf::from(tmp);
-    std::fs::write(&tmp, text)?;
+    let mut file = std::fs::File::create(&tmp)?;
+    file.write_all(text.as_bytes())?;
+    file.sync_all()?;
+    drop(file);
     std::fs::rename(&tmp, path)
 }
 
@@ -147,7 +169,7 @@ mod tests {
     #[test]
     fn missing_fields_take_defaults() {
         let t = Tmp::new();
-        std::fs::write(t.file(), "lines = [\"1+1\"]\n").unwrap();
+        std::fs::write(t.file(), "format_version = 1\nlines = [\"1+1\"]\n").unwrap();
         match load(&t.file()) {
             Loaded::Restored(s) => assert_eq!(
                 s,
@@ -158,6 +180,30 @@ mod tests {
             ),
             _ => panic!("attendu Restored"),
         }
+    }
+
+    #[test]
+    fn empty_or_truncated_file_is_recovered_with_bak() {
+        for text in ["", "lines = [\"1+1\"]\n", "angle = \"Rad\"\n"] {
+            let t = Tmp::new();
+            std::fs::write(t.file(), text).unwrap();
+            assert!(
+                matches!(load(&t.file()), Loaded::Recovered(_)),
+                "{text:?}"
+            );
+            assert!(t.0.join("notebook.toml.bak").exists(), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn version_alone_is_restored_with_defaults() {
+        let t = Tmp::new();
+        std::fs::write(t.file(), "format_version = 1\n").unwrap();
+        match load(&t.file()) {
+            Loaded::Restored(s) => assert_eq!(s, SavedState::default()),
+            _ => panic!("attendu Restored"),
+        }
+        assert!(!t.0.join("notebook.toml.bak").exists());
     }
 
     #[test]

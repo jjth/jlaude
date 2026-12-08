@@ -213,6 +213,7 @@ Vérifier chaque raccourci **avec le focus dans l'éditeur** et **après un clic
 | Emplacement | Chercher le fichier | Chemin du tableau de la section Préparation | [ ] | [ ] | [ ] |
 | Format lisible avec version | Ouvrir le fichier | Texte TOML lisible avec un numéro de version de format | [ ] | [ ] | [ ] |
 | Fichier corrompu | Remplacer le contenu par du texte invalide, relancer | Pas de plantage ; bloc-notes vide ; message affiché ~5 s ; `notebook.toml.bak` créé | [ ] | [ ] | [ ] |
+| Fichier vide ou tronqué | Vider `notebook.toml` (ou n'y laisser que `lines = ["1+1"]`, sans `format_version`), relancer | Même comportement que le fichier corrompu : message ~5 s et `notebook.toml.bak` créé | [ ] | [ ] | [ ] |
 | Exemples jamais sauvegardés | Voir §6.4 | Aucune trace des exemples dans le fichier | [ ] | [ ] | [ ] |
 | Séquence complète | Taper, attendre, fermer, relancer, retaper, fermer, relancer | À chaque relance l'état est celui de la fermeture précédente | [ ] | [ ] | [ ] |
 
