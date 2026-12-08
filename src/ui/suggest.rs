@@ -17,6 +17,35 @@ use super::{App, Message, notebook};
 pub struct State {
     pub items: Vec<Suggestion>,
     pub selected: usize,
+    /// Mot partiel qui a produit la liste.
+    pub partial: String,
+}
+
+/// Hauteur d'une ligne de la surcouche (entrée de liste ou rappel de syntaxe).
+pub const ROW_HEIGHT: f32 = 22.0;
+/// Marge intérieure verticale de la liste, en haut et en bas.
+const LIST_PAD: f32 = 2.0;
+
+/// Hauteur totale de la surcouche pour `rows` lignes (0 si rien à montrer).
+pub fn overlay_height(rows: usize) -> f32 {
+    if rows == 0 {
+        0.0
+    } else {
+        rows as f32 * ROW_HEIGHT + 2.0 * LIST_PAD
+    }
+}
+
+/// Hauteur à ajouter à la couche de base du `stack` du bloc-notes : iced
+/// borne les couches suivantes à la taille de la base, donc sans cette marge
+/// la surcouche serait écrasée sur la dernière ligne.
+pub fn base_extra_height(rows: usize) -> f32 {
+    overlay_height(rows)
+}
+
+/// Nombre de lignes du bloc-notes (`LINE_HEIGHT`) que la surcouche occupe
+/// sous la ligne du curseur, pour le défilement.
+pub fn overlay_lines(rows: usize) -> usize {
+    (overlay_height(rows) / LINE_HEIGHT).ceil() as usize
 }
 
 impl State {
@@ -27,11 +56,24 @@ impl State {
     pub fn clear(&mut self) {
         self.items.clear();
         self.selected = 0;
+        self.partial.clear();
     }
 
-    pub fn set(&mut self, items: Vec<Suggestion>) {
+    pub fn set(&mut self, items: Vec<Suggestion>, partial: &str) {
         self.items = items;
         self.selected = 0;
+        self.partial = partial.to_string();
+    }
+
+    /// Entrée accepte-t-elle ? Non si le mot est déjà un nom complet
+    /// (constante ou variable) : accepter ne changerait rien et Entrée doit
+    /// couper la ligne. Les fonctions ajoutent `(`, donc restent acceptées.
+    pub fn enter_accepts(&self) -> bool {
+        self.is_open()
+            && !self
+                .items
+                .iter()
+                .any(|s| !s.insert.ends_with('(') && s.insert == self.partial)
     }
 
     /// Déplace la sélection de `delta`, en bouclant.
@@ -89,14 +131,18 @@ impl App {
     /// Recalcule la liste pour le mot qui précède le curseur.
     pub(super) fn refresh_suggestions(&mut self) {
         let position = self.content.cursor().position;
-        let items = match self.content.line(position.line) {
+        let (items, partial) = match self.content.line(position.line) {
             Some(line) => {
                 let variables = variables_before(&self.results, position.line);
-                compute(&line.text, position.column, &variables)
+                let col = char_col(&line.text, position.column);
+                (
+                    compute(&line.text, position.column, &variables),
+                    catalog::word_before(&line.text, col).to_string(),
+                )
             }
-            None => Vec::new(),
+            None => (Vec::new(), String::new()),
         };
-        self.suggest.set(items);
+        self.suggest.set(items, &partial);
     }
 
     /// Remplace le mot partiel avant le curseur par la suggestion choisie.
@@ -145,7 +191,9 @@ pub fn overlay(app: &App) -> Option<Element<'_, Message>> {
                     color: Some(colors_of(theme).muted),
                 }),
         )
-        .padding([2, 8])
+        .padding([0, 8])
+        .height(Length::Fixed(ROW_HEIGHT))
+        .align_y(iced::Center)
         .style(style::tooltip_box)
         .into()
     };
@@ -161,12 +209,15 @@ pub fn overlay(app: &App) -> Option<Element<'_, Message>> {
     )
 }
 
-/// Nombre de lignes de texte que la surcouche ajoute sous la ligne du curseur.
+/// Nombre de lignes de la surcouche : entrées de la liste, 1 pour le rappel
+/// de syntaxe, 0 s'il n'y a rien à montrer.
 pub fn overlay_rows(app: &App) -> usize {
     if app.suggest.is_open() {
         app.suggest.items.len()
-    } else {
+    } else if app.syntax_hint().is_some() {
         1
+    } else {
+        0
     }
 }
 
@@ -180,15 +231,21 @@ fn list(app: &App) -> Element<'_, Message> {
             .style(|theme: &Theme| text::Style {
                 color: Some(colors_of(theme).muted),
             });
-        button(row![label, detail].spacing(12).align_y(iced::Center))
-            .on_press(Message::PickSuggestion(i))
-            .padding([2, 8])
-            .width(Length::Fill)
-            .style(move |theme: &Theme, status| entry_style(theme, status, selected))
-            .into()
+        button(
+            row![label, detail]
+                .spacing(12)
+                .height(Length::Fill)
+                .align_y(iced::Center),
+        )
+        .on_press(Message::PickSuggestion(i))
+        .padding([0, 8])
+        .height(Length::Fixed(ROW_HEIGHT))
+        .width(Length::Fill)
+        .style(move |theme: &Theme, status| entry_style(theme, status, selected))
+        .into()
     });
     container(Column::with_children(entries).width(Length::Shrink))
-        .padding(Padding::from(2.0))
+        .padding(Padding::from(LIST_PAD))
         .style(style::tooltip_box)
         .into()
 }
@@ -220,11 +277,45 @@ mod tests {
     }
 
     #[test]
+    fn overlay_heights() {
+        assert_eq!(overlay_height(0), 0.0);
+        assert_eq!(base_extra_height(0), 0.0);
+        assert_eq!(overlay_height(6), 6.0 * ROW_HEIGHT + 4.0);
+        assert_eq!(overlay_lines(0), 0);
+        assert_eq!(overlay_lines(1), 1);
+        assert!(overlay_lines(6) as f32 * LINE_HEIGHT >= overlay_height(6));
+    }
+
+    #[test]
+    fn base_layer_leaves_room_for_overlay_on_last_line() {
+        // Dernière ligne d'un bloc-notes de n lignes : espace restant sous la
+        // ligne du curseur dans la couche de base, hors surcouche.
+        let n = 5.0;
+        let base = n * LINE_HEIGHT + 2.0 * notebook::PAD_Y + base_extra_height(6);
+        let y = notebook::PAD_Y + n * LINE_HEIGHT;
+        assert!(base - y >= overlay_height(6));
+    }
+
+    #[test]
+    fn enter_accepts_only_when_it_changes_something() {
+        let mut s = State::default();
+        assert!(!s.enter_accepts());
+        s.set(compute("pi", 2, &[]), "pi");
+        assert!(!s.enter_accepts());
+        s.set(compute("si", 2, &[]), "si");
+        assert!(s.enter_accepts());
+        s.set(compute("e", 1, &[]), "e");
+        assert!(!s.enter_accepts());
+        s.set(compute("sin", 3, &[]), "sin");
+        assert!(s.enter_accepts());
+    }
+
+    #[test]
     fn state_step_wraps() {
         let mut s = State::default();
         s.step(1);
         assert_eq!(s.selected, 0);
-        s.set(compute("si", 2, &[]));
+        s.set(compute("si", 2, &[]), "si");
         s.step(-1);
         assert_eq!(s.selected, s.items.len() - 1);
         s.step(1);

@@ -191,6 +191,7 @@ fn shortcut_message(event: &iced::Event, status: iced::event::Status) -> Option<
 /// sélection). Tab et Échap ne valent que s'il y a des suggestions.
 fn key_binding(app: &App) -> impl Fn(KeyPress) -> Option<Binding<Message>> + use<> {
     let has_suggestions = app.suggest.is_open();
+    let enter_accepts = app.suggest.enter_accepts();
     let page = notebook::page_lines(app.viewport_height.get());
     move |press: KeyPress| {
         if !matches!(press.status, text_editor::Status::Focused { .. }) {
@@ -213,7 +214,7 @@ fn key_binding(app: &App) -> impl Fn(KeyPress) -> Option<Binding<Message>> + use
         if has_suggestions && press.modifiers.is_empty() {
             use keyboard::key::Named;
             match press.key {
-                keyboard::Key::Named(Named::Enter) => {
+                keyboard::Key::Named(Named::Enter) if enter_accepts => {
                     return Some(Binding::Custom(Message::Command(Command::AcceptSuggestion)));
                 }
                 keyboard::Key::Named(Named::ArrowUp) => {
@@ -308,7 +309,9 @@ impl App {
                 } else {
                     self.suggest.clear();
                 }
-                notebook::reveal_line(self.cursor_line() + suggest::overlay_rows(self))
+                notebook::reveal_line(
+                    self.cursor_line() + suggest::overlay_lines(suggest::overlay_rows(self)),
+                )
             }
             Message::InsertText(text) => {
                 self.suggest.clear();
@@ -1127,6 +1130,37 @@ mod tests {
             key_binding(&app)(down()),
             Some(Binding::Custom(Message::SuggestionMove(1)))
         ));
+    }
+
+    #[test]
+    fn enter_after_complete_name_splits_line() {
+        let mut app = app_with(&[""]);
+        type_str(&mut app, "2*pi");
+        assert!(app.suggest.is_open());
+        let enter = press(
+            keyboard::Key::Named(Named::Enter),
+            Physical::Code(Code::Enter),
+            Modifiers::empty(),
+            None,
+        );
+        assert!(!matches!(
+            key_binding(&app)(enter),
+            Some(Binding::Custom(_))
+        ));
+        let _ = app.update(Message::Edit(Action::Edit(Edit::Enter)));
+        assert_eq!(app.content.text(), "2*pi\n");
+        assert!(app.suggest.items.is_empty());
+    }
+
+    #[test]
+    fn overlay_rows_counts_list_hint_or_nothing() {
+        let mut app = app_with(&[""]);
+        assert_eq!(suggest::overlay_rows(&app), 0);
+        type_str(&mut app, "si");
+        assert_eq!(suggest::overlay_rows(&app), app.suggest.items.len());
+        type_str(&mut app, "n(");
+        assert!(!app.suggest.is_open());
+        assert_eq!(suggest::overlay_rows(&app), 1);
     }
 
     #[test]

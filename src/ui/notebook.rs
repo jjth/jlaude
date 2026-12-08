@@ -157,6 +157,11 @@ pub fn pane(app: &App) -> Element<'_, Message> {
             line.into()
         }
     }))
+    .push(
+        space().height(Length::Fixed(super::suggest::base_extra_height(
+            super::suggest::overlay_rows(app),
+        ))),
+    )
     .padding(Padding::ZERO.top(PAD_Y).bottom(PAD_Y))
     .width(Length::Fill);
 
