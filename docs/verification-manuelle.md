@@ -114,6 +114,8 @@ Partir d'un premier lancement (voir Préparation).
 | Touche du pavé à la position du curseur | Placer le curseur au milieu d'une ligne, cliquer sur `7` | Insère `7` à cet endroit | [ ] | [ ] | [ ] |
 | Fonctions : `nom(` | Cliquer sur `sin` | Insère `sin(`, curseur après la parenthèse | [ ] | [ ] | [ ] |
 | `x²` | Cliquer sur `x²` | Insère `^2` | [ ] | [ ] | [ ] |
+| Touche `π` | Après `x = 2`, taper `x` sur une nouvelle ligne, cliquer sur `π` | Insère le symbole `π` (pas `pi`) : `xπ` affiche `6,283185…` | [ ] | [ ] | [ ] |
+| Touche de fonction après un nom | Taper `x`, cliquer sur `sin` | Insère ` sin(` avec une espace : `x sin(` (pas `xsin(`) ; après un chiffre (`2`), pas d'espace : `2sin(` | [ ] | [ ] | [ ] |
 | Entrée coupe la ligne | Curseur au milieu de `12*34`, Entrée | Deux lignes : `12*` et `34` | [ ] | [ ] | [ ] |
 | Entrée en fin de ligne | Entrée en fin de ligne | Nouvelle ligne vide dessous | [ ] | [ ] | [ ] |
 | `=` du pavé | Curseur au milieu d'une ligne **au milieu du document**, cliquer sur `=` | La ligne n'est pas coupée ; ligne vide créée dessous, curseur dedans | [ ] | [ ] | [ ] |

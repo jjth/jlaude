@@ -4,7 +4,10 @@ use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{Column, Row, button, column, container, text, tooltip};
 use iced::{Border, Element, Length, Theme};
 
+use std::borrow::Cow;
+
 use super::style::{self, UI_FONT, colors_of};
+use crate::catalog;
 use super::{App, Message};
 
 /// Ce que fait une touche.
@@ -94,7 +97,7 @@ pub static KEYS: [[KeyDef; 4]; 8] = [
         k2("sin", "sin(", "sinus", "asin", "asin(", "arc sinus"),
         k2("cos", "cos(", "cosinus", "acos", "acos(", "arc cosinus"),
         k2("tan", "tan(", "tangente", "atan", "atan(", "arc tangente"),
-        k2("π", "pi", "constante pi", "e", "e", "nombre d'Euler"),
+        k2("π", "π", "constante pi", "e", "e", "nombre d'Euler"),
     ],
     [
         k2(
@@ -234,6 +237,20 @@ pub fn press(row: usize, col: usize, second: bool) -> (KeyAction, bool) {
     }
 }
 
+/// Texte réellement inséré par une touche, `before` étant le texte de la
+/// ligne avant le curseur : un nom (`sin(`, `e`, `ans`…) qui suivrait un
+/// autre nom s'y collerait (`xsin(` serait un seul nom inconnu), il est
+/// donc précédé d'une espace, que le moteur lit comme une multiplication.
+pub fn insertion(before: &str, insert: &'static str) -> Cow<'static, str> {
+    let starts_name = insert.starts_with(|c: char| c.is_ascii_alphabetic());
+    let after_name = !catalog::word_before(before, before.chars().count()).is_empty();
+    if starts_name && after_name {
+        Cow::Owned(format!(" {insert}"))
+    } else {
+        Cow::Borrowed(insert)
+    }
+}
+
 /// Texte tapé au clavier qui produit la même insertion.
 fn typed(insert: &str) -> &str {
     insert.trim().trim_end_matches('(')
@@ -333,11 +350,7 @@ fn key_view(
     height: f32,
 ) -> Element<'static, Message> {
     let (small, big) = labels(key, second_active);
-    let kind = match key.action {
-        KeyAction::Second => KeyKind::Toggle(second_active),
-        KeyAction::NewLine => KeyKind::Equals,
-        _ => KeyKind::Plain,
-    };
+    let kind = kind_of(key, second_active);
     let content = column![
         text(small)
             .font(UI_FONT)
@@ -371,18 +384,33 @@ fn key_view(
 }
 
 /// Apparence d'une touche.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 enum KeyKind {
     Plain,
-    Equals,
+    /// `÷ × − + =` : fond d'accent plein.
+    Operator,
     /// « 2nde » ; `true` quand les fonctions secondaires sont actives
     /// (la touche reste visiblement enfoncée).
     Toggle(bool),
 }
 
+/// Apparence d'une touche selon son libellé principal et l'état de « 2nde ».
+fn kind_of(key: &KeyDef, second_active: bool) -> KeyKind {
+    match key.action {
+        KeyAction::Second => KeyKind::Toggle(second_active),
+        _ if matches!(key.label, "÷" | "×" | "−" | "+" | "=") => KeyKind::Operator,
+        _ => KeyKind::Plain,
+    }
+}
+
+/// Fond d'accent plein : opérateurs, `=` et « 2nde » enfoncée.
+fn is_filled(kind: KeyKind) -> bool {
+    matches!(kind, KeyKind::Operator | KeyKind::Toggle(true))
+}
+
 fn key_style(theme: &Theme, status: button::Status, kind: KeyKind) -> button::Style {
     let c = colors_of(theme);
-    let filled = matches!(kind, KeyKind::Equals | KeyKind::Toggle(true));
+    let filled = is_filled(kind);
     let (background, text_color) = if filled {
         let mut a = c.accent;
         if matches!(status, button::Status::Hovered) {
@@ -573,6 +601,44 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn pi_key_inserts_the_symbol() {
+        assert_eq!(press(1, 3, false), (KeyAction::Insert("π"), false));
+        // `xπ` se lit x × π, contrairement à `xpi`.
+        let r = evaluate_notebook(&["x = 2", "xπ"], AngleMode::Deg);
+        assert!(matches!(r[1].outcome, Outcome::Value(_)));
+    }
+
+    #[test]
+    fn name_keys_are_separated_from_a_preceding_name() {
+        assert_eq!(insertion("x", "sin("), " sin(");
+        assert_eq!(insertion("2*x2", "e"), " e");
+        assert_eq!(insertion("prix", "ans"), " ans");
+        assert_eq!(insertion("2", "sin("), "sin(");
+        assert_eq!(insertion("", "sin("), "sin(");
+        assert_eq!(insertion("x ", "sin("), "sin(");
+        assert_eq!(insertion("x", "π"), "π");
+        assert_eq!(insertion("x", "7"), "7");
+        assert_eq!(insertion("x", " mod "), " mod ");
+        assert_eq!(insertion("é", "cos("), " cos(");
+        // Le résultat se calcule.
+        let line = format!("x{}30)", insertion("x", "sin("));
+        let r = evaluate_notebook(&["x = 2", &line], AngleMode::Deg);
+        assert!(matches!(r[1].outcome, Outcome::Value(_)), "{line}");
+    }
+
+    #[test]
+    fn operator_keys_are_accent_filled() {
+        for key in KEYS.iter().flatten() {
+            let filled = is_filled(kind_of(key, false));
+            let expected = matches!(key.label, "÷" | "×" | "−" | "+" | "=");
+            assert_eq!(filled, expected, "{}", key.label);
+        }
+        assert!(is_filled(kind_of(&KEYS[0][0], true)));
+        // Les opérateurs restent pleins avec « 2nde » (÷ porte ceil).
+        assert!(is_filled(kind_of(&KEYS[3][3], true)));
     }
 
     #[test]

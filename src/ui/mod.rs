@@ -482,7 +482,15 @@ impl App {
         let (action, second) = keypad::press(row, col, self.second);
         self.second = second;
         match action {
-            KeyAction::Insert(text) => return self.update(Message::InsertText(text.to_string())),
+            KeyAction::Insert(text) => {
+                let position = self.content.cursor().position;
+                let before = self.content.line(position.line).map_or(String::new(), |l| {
+                    let end = position.column.min(l.text.len());
+                    l.text.get(..end).unwrap_or_default().to_string()
+                });
+                let text = keypad::insertion(&before, text).into_owned();
+                return self.update(Message::InsertText(text));
+            }
             KeyAction::NewLine => {
                 // Une seule étape d'annulation : le déplacement n'en crée pas.
                 self.apply_edit(Action::Move(Motion::End));
@@ -782,6 +790,17 @@ mod tests {
         let _ = app.update(Message::Key(1, 0));
         assert!(!app.second);
         assert_eq!(app.content.text(), "sin(30)asin(");
+    }
+
+    #[test]
+    fn keypad_name_after_variable_gets_a_space_and_pi_is_a_symbol() {
+        let mut app = app_with(&["x = 2", "x"]);
+        // π, puis sin, 3, 0, )
+        for (r, c) in [(1, 3), (1, 0), (6, 2), (7, 0), (3, 1)] {
+            let _ = app.update(Message::Key(r, c));
+        }
+        assert_eq!(app.content.text(), "x = 2\nxπ sin(30)");
+        assert!(matches!(app.results[1].outcome, Outcome::Value(_)));
     }
 
     #[test]
