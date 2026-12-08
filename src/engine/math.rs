@@ -19,6 +19,8 @@ const TRIG_SNAP_EXP: isize = -25;
 const MAX_TERMS: u32 = 2000;
 /// Plus grand exposant décimal accepté (cf. `Num::check_range`).
 const MAX_LOG10: i64 = 10_000;
+/// Plus grand exposant entier calculé par exponentiation rapide.
+const POWI_MAX_EXP: i64 = 1_000_000;
 
 // ---------------------------------------------------------------------------
 // Outils internes (valeurs brutes `DBig` à `MATH_PREC` chiffres)
@@ -91,9 +93,10 @@ fn is_neg_int(i: &IBig) -> bool {
 }
 
 /// log10(|x|) estimé à 20 chiffres (pour les contrôles de taille).
+/// Tous les chiffres de `x` sont gardés (≤ 50) : pour x = 1 + 1e-49,
+/// ln(x) ≠ 0, sinon la garde de `pow` serait contournée.
 fn log10_estimate(x: &DBig) -> DBig {
-    let ax = abs_raw(x).with_precision(20).value();
-    ax.ln() / DBig::from(10).with_precision(20).value().ln()
+    m(&abs_raw(x)).ln() / int(10).ln()
 }
 
 // ---------------------------------------------------------------------------
@@ -365,11 +368,18 @@ pub(crate) fn pow(x: &Num, y: &Num) -> Result<Num, CalcError> {
         // Résultat < 1e-10000 : vaut 0 (même convention qu'`exp`).
         return Ok(Num::zero());
     }
-    if y_int {
-        done(powi_raw(x.raw(), y.raw()))
-    } else {
-        done(m(x.raw()).powf(&m(y.raw())))
+    // Exponentiation rapide pour les petits exposants entiers. Au-delà,
+    // l'erreur relative des élévations au carré croîtrait comme |y|·1e-60 :
+    // on passe par exp(y·ln|x|), borné par les gardes d'`exp_raw`.
+    if y_int && abs_raw(y.raw()) <= DBig::from(POWI_MAX_EXP) {
+        return done(powi_raw(x.raw(), y.raw()));
     }
+    if !y_int {
+        return done(m(x.raw()).powf(&m(y.raw())));
+    }
+    let r = exp_raw(&(m(y.raw()) * m(&abs_raw(x.raw())).ln()))?;
+    let odd = exact_mod(y.raw(), &DBig::from(2)) != DBig::ZERO;
+    done(if x.is_negative() && odd { -r } else { r })
 }
 
 /// x^n pour n entier, par exponentiation rapide.
@@ -684,6 +694,42 @@ mod tests {
         assert_eq!(pow(&Num::zero(), &n("-1")), Err(CalcError::DivisionByZero));
         assert_eq!(pow(&n("-2"), &n("0.5")), Err(CalcError::OutOfDomain));
         assert_eq!(pow(&n("10"), &n("10001")), Err(CalcError::TooLarge));
+    }
+
+    #[test]
+    fn pow_base_near_one_never_panics() {
+        // Régression : la garde TooLarge ignorait les bases à < 1e-20 de 1.
+        let near = "1.000000000000000000001";
+        assert_eq!(pow(&n(near), &n("1e45")), Err(CalcError::TooLarge));
+        let nearer = "1.0000000000000000000000000000000000000000000000001";
+        assert_eq!(pow(&n(nearer), &n("1e9999")), Err(CalcError::TooLarge));
+        // Résultats dans les bornes : calculés (e^1000 et e^-1000).
+        let big = pow(&n(nearer), &n("1e52")).unwrap();
+        approx(&big, "1.9700711140170469938e434");
+        let small = pow(&n(nearer), &n("-1e52")).unwrap();
+        approx(&small, "5.0759588975494567653e-435");
+        approx(
+            &pow(&n(nearer), &n("1.5e52")).unwrap(),
+            "2.7651764842509971138e651",
+        );
+        // Base négative, exposant entier pair énorme.
+        let neg = "-1.0000000000000000000000000000000000000000000000001";
+        approx(
+            &pow(&n(neg), &n("2e52")).unwrap(),
+            "3.8811801942843685765e868",
+        );
+        // Exposant non entier (chemin powf).
+        let y = "1500000000000000000000000000000000000000000000000.5";
+        approx(&pow(&n(nearer), &n(y)).unwrap(), "1.1618342427282831226");
+        assert_eq!(pow(&n("1e-9000"), &n("0.5")).unwrap(), n("1e-4500"));
+        assert_eq!(pow(&n("2"), &n("33219.5")), Err(CalcError::TooLarge));
+        approx(
+            &pow(&n("2"), &n("33218.5")).unwrap(),
+            "5.8198389124113927804e9999",
+        );
+        // Sous-dépassement : vaut 0, sans panique.
+        assert_eq!(pow(&n("0.5"), &n("1e60")).unwrap(), Num::zero());
+        assert_eq!(pow(&n(nearer), &n("-1e9999")).unwrap(), Num::zero());
     }
 
     #[test]
