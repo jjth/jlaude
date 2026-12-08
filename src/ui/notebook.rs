@@ -229,10 +229,22 @@ pub fn pane(app: &App) -> Element<'_, Message> {
     .into()
 }
 
+/// Message d'un clic sur la cellule de la ligne `line` : une valeur
+/// s'insère au curseur ; une cellule vide, une erreur ou un exemple placent
+/// le curseur en fin de cette ligne (sans défilement ni modification).
+pub fn click_message(cell: &Cell, line: usize) -> Message {
+    match cell {
+        Cell::Value(_) => Message::ResultClicked(line),
+        _ => Message::LineClicked(line),
+    }
+}
+
 /// Cellule de résultat de la ligne `line`, de hauteur `LINE_HEIGHT`. Une valeur
 /// est cliquable (insertion) ; survolée, elle montre un bouton « Copier » dans
 /// l'espace qui lui est toujours réservé (la colonne ne change pas de largeur).
 fn result_cell(cell: Cell, line: usize, hovered: bool) -> Element<'static, Message> {
+    let on_click = click_message(&cell, line);
+    let is_value = matches!(cell, Cell::Value(_));
     let content: Element<'static, Message> = match cell {
         Cell::Blank | Cell::Prompt => space().into(),
         Cell::Ghost(value) => text(value)
@@ -264,7 +276,7 @@ fn result_cell(cell: Cell, line: usize, hovered: bool) -> Element<'static, Messa
                 .align_y(Vertical::Center);
             tooltip(
                 mouse_area(cell)
-                    .on_press(Message::ResultClicked(line))
+                    .on_press(on_click.clone())
                     .on_enter(Message::HoverResult(Some(line)))
                     .on_exit(Message::HoverResult(None))
                     .interaction(mouse::Interaction::Pointer),
@@ -290,10 +302,18 @@ fn result_cell(cell: Cell, line: usize, hovered: bool) -> Element<'static, Messa
         )
         .into(),
     };
-    container(content)
+    let cell = container(content)
         .height(Length::Fixed(LINE_HEIGHT))
-        .align_y(Vertical::Center)
-        .into()
+        .align_y(Vertical::Center);
+    if is_value {
+        cell.into()
+    } else {
+        // Toute la largeur de la colonne : le clic ne tombe pas sur la
+        // couche du dessous (qui placerait le curseur en fin de document).
+        mouse_area(cell.width(Length::Fill))
+            .on_press(on_click)
+            .into()
+    }
 }
 
 /// Petit bouton « Copier » du survol d'un résultat.

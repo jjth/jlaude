@@ -127,6 +127,8 @@ pub enum Message {
     HoverResult(Option<usize>),
     /// Clic sous la dernière ligne : focus et curseur en fin de document.
     FocusEnd,
+    /// Clic sur une cellule vide ou en erreur : curseur en fin de cette ligne.
+    LineClicked(usize),
     /// Déplace la sélection de la liste de suggestions.
     SuggestionMove(i32),
     /// Choisit une suggestion (clic).
@@ -404,6 +406,16 @@ impl App {
             Message::HoverResult(line) => {
                 self.hovered = line;
                 Task::none()
+            }
+            Message::LineClicked(line) => {
+                if let Some(len) = self.content.line(line).map(|l| l.text.len()) {
+                    self.content.move_to(Cursor {
+                        position: Position { line, column: len },
+                        selection: None,
+                    });
+                    self.suggest.clear();
+                }
+                operation::focus(notebook::EDITOR)
             }
             Message::FocusEnd => {
                 self.apply_edit(Action::Move(Motion::DocumentEnd));
@@ -981,6 +993,37 @@ mod tests {
         assert_eq!(app.content.text(), "1234567,89 * 1\nx1234567,89");
         let _ = app.update(Message::ResultClicked(5));
         assert_eq!(app.content.text(), "1234567,89 * 1\nx1234567,89");
+    }
+
+    #[test]
+    fn blank_or_error_cell_click_moves_cursor_to_that_line_only() {
+        use notebook::{Cell, click_message};
+        assert!(matches!(
+            click_message(&Cell::Value("1".into()), 2),
+            Message::ResultClicked(2)
+        ));
+        for cell in [
+            Cell::Blank,
+            Cell::Prompt,
+            Cell::Ghost("1".into()),
+            Cell::Error {
+                short: "e".into(),
+                full: "e".into(),
+            },
+        ] {
+            assert!(matches!(click_message(&cell, 1), Message::LineClicked(1)));
+        }
+        let mut app = app_with(&["1/0", "", "2", "x"]);
+        let text = app.content.text();
+        let _ = app.update(Message::LineClicked(0));
+        assert_eq!(app.content.cursor().position, Position { line: 0, column: 3 });
+        let _ = app.update(Message::LineClicked(1));
+        assert_eq!(app.content.cursor().position, Position { line: 1, column: 0 });
+        // Ligne inexistante : rien ne bouge ; le texte n'a jamais changé.
+        let _ = app.update(Message::LineClicked(9));
+        assert_eq!(app.content.cursor().position.line, 1);
+        assert_eq!(app.content.text(), text);
+        assert!(!app.history.can_undo());
     }
 
     #[test]

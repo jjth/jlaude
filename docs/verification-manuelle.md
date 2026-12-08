@@ -107,6 +107,7 @@ Partir d'un premier lancement (voir Préparation).
 | Invite du premier lancement | Premier lancement | Ligne d'invite « Appuyez sur F1 ou ? pour voir toutes les fonctions et raccourcis », en bas, discrète | [ ] | [ ] | [ ] |
 | Invite : disparition | Ouvrir l'aide, utiliser l'application sur quelques lancements | L'invite disparaît | [ ] | [ ] | [ ] |
 | Clic sur un résultat signalé | Survoler un résultat valide | Curseur « main », infobulle « Cliquer pour insérer », bouton « Copier » | [ ] | [ ] | [ ] |
+| Clic sur une cellule vide ou en erreur | Long bloc-notes défilé vers le haut ; cliquer à droite d'une ligne vide, puis sur le message d'une ligne en erreur | Le curseur va en fin de **cette** ligne ; pas de défilement, rien n'est inséré | [ ] | [ ] | [ ] |
 
 ## §7.1 Saisie et édition
 
