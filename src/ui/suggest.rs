@@ -19,6 +19,9 @@ pub struct State {
     pub selected: usize,
     /// Mot partiel qui a produit la liste.
     pub partial: String,
+    /// Le mot partiel est déjà un nom complet (constante ou variable),
+    /// d'après l'ensemble des candidats et non la liste tronquée.
+    pub complete: bool,
 }
 
 /// Hauteur d'une ligne de la surcouche (entrée de liste ou rappel de syntaxe).
@@ -57,23 +60,22 @@ impl State {
         self.items.clear();
         self.selected = 0;
         self.partial.clear();
+        self.complete = false;
     }
 
-    pub fn set(&mut self, items: Vec<Suggestion>, partial: &str) {
+    /// Ouvre la liste pour `partial`, avec les variables connues.
+    pub fn set(&mut self, items: Vec<Suggestion>, partial: &str, variables: &[String]) {
         self.items = items;
         self.selected = 0;
         self.partial = partial.to_string();
+        self.complete = catalog::is_complete_name(partial, variables);
     }
 
     /// Entrée accepte-t-elle ? Non si le mot est déjà un nom complet
     /// (constante ou variable) : accepter ne changerait rien et Entrée doit
     /// couper la ligne. Les fonctions ajoutent `(`, donc restent acceptées.
     pub fn enter_accepts(&self) -> bool {
-        self.is_open()
-            && !self
-                .items
-                .iter()
-                .any(|s| !s.insert.ends_with('(') && s.insert == self.partial)
+        self.is_open() && !self.complete
     }
 
     /// Déplace la sélection de `delta`, en bouclant.
@@ -131,18 +133,19 @@ impl App {
     /// Recalcule la liste pour le mot qui précède le curseur.
     pub(super) fn refresh_suggestions(&mut self) {
         let position = self.content.cursor().position;
-        let (items, partial) = match self.content.line(position.line) {
+        let (items, partial, variables) = match self.content.line(position.line) {
             Some(line) => {
                 let variables = variables_before(&self.results, position.line);
                 let col = char_col(&line.text, position.column);
                 (
                     compute(&line.text, position.column, &variables),
                     catalog::word_before(&line.text, col).to_string(),
+                    variables,
                 )
             }
-            None => (Vec::new(), String::new()),
+            None => (Vec::new(), String::new(), Vec::new()),
         };
-        self.suggest.set(items, &partial);
+        self.suggest.set(items, &partial, &variables);
     }
 
     /// Remplace le mot partiel avant le curseur par la suggestion choisie.
@@ -300,13 +303,19 @@ mod tests {
     fn enter_accepts_only_when_it_changes_something() {
         let mut s = State::default();
         assert!(!s.enter_accepts());
-        s.set(compute("pi", 2, &[]), "pi");
+        s.set(compute("pi", 2, &[]), "pi", &[]);
         assert!(!s.enter_accepts());
-        s.set(compute("si", 2, &[]), "si");
+        s.set(compute("si", 2, &[]), "si", &[]);
         assert!(s.enter_accepts());
-        s.set(compute("e", 1, &[]), "e");
+        s.set(compute("e", 1, &[]), "e", &[]);
         assert!(!s.enter_accepts());
-        s.set(compute("sin", 3, &[]), "sin");
+        s.set(compute("sin", 3, &[]), "sin", &[]);
+        assert!(s.enter_accepts());
+        // Variable d'une lettre : décidé sur l'ensemble, pas sur la liste.
+        let vars = vec!["a".to_string()];
+        s.set(compute("a", 1, &vars), "a", &vars);
+        assert!(!s.enter_accepts());
+        s.set(compute("a", 1, &[]), "a", &[]);
         assert!(s.enter_accepts());
     }
 
@@ -315,7 +324,7 @@ mod tests {
         let mut s = State::default();
         s.step(1);
         assert_eq!(s.selected, 0);
-        s.set(compute("si", 2, &[]), "si");
+        s.set(compute("si", 2, &[]), "si", &[]);
         s.step(-1);
         assert_eq!(s.selected, s.items.len() - 1);
         s.step(1);

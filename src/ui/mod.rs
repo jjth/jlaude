@@ -1200,6 +1200,26 @@ mod tests {
     }
 
     #[test]
+    fn enter_after_one_letter_variable_splits_line() {
+        let mut app = app_with(&["a = 2", ""]);
+        type_str(&mut app, "prix * a");
+        assert!(app.suggest.is_open());
+        assert_eq!(labels(&app)[0], "a");
+        let enter = press(
+            keyboard::Key::Named(Named::Enter),
+            Physical::Code(Code::Enter),
+            Modifiers::empty(),
+            None,
+        );
+        assert!(!matches!(
+            key_binding(&app)(enter),
+            Some(Binding::Custom(_))
+        ));
+        let _ = app.update(Message::Edit(Action::Edit(Edit::Enter)));
+        assert_eq!(app.content.text(), "a = 2\nprix * a\n");
+    }
+
+    #[test]
     fn overlay_rows_counts_list_hint_or_nothing() {
         let mut app = app_with(&[""]);
         assert_eq!(suggest::overlay_rows(&app), 0);

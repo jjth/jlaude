@@ -195,11 +195,26 @@ pub struct Suggestion {
 
 const MAX_SUGGESTIONS: usize = 6;
 
-/// Suggestions pour `prefix` : fonctions, constantes puis variables.
+/// Vrai si `word` est déjà un nom complet sans parenthèse (constante ou
+/// variable connue) : accepter une suggestion n'y changerait rien.
+pub fn is_complete_name(word: &str, variables: &[String]) -> bool {
+    CONSTANTS.iter().any(|(n, _)| *n == word) || variables.iter().any(|v| v == word)
+}
+
+/// Suggestions pour `prefix`, au plus `MAX_SUGGESTIONS` : d'abord le nom
+/// exact s'il existe, puis les variables, les fonctions et les constantes.
 pub fn suggestions(prefix: &str, variables: &[String]) -> Vec<Suggestion> {
     if prefix.is_empty() {
         return Vec::new();
     }
+    let vars = variables
+        .iter()
+        .filter(|v| v.starts_with(prefix))
+        .map(|v| Suggestion {
+            label: v.clone(),
+            insert: v.clone(),
+            detail: "variable".to_string(),
+        });
     let functions = FUNCTIONS
         .iter()
         .filter(|f| f.name.starts_with(prefix))
@@ -216,19 +231,11 @@ pub fn suggestions(prefix: &str, variables: &[String]) -> Vec<Suggestion> {
             insert: (*n).to_string(),
             detail: (*d).to_string(),
         });
-    let vars = variables
-        .iter()
-        .filter(|v| v.starts_with(prefix))
-        .map(|v| Suggestion {
-            label: v.clone(),
-            insert: v.clone(),
-            detail: "variable".to_string(),
-        });
-    functions
-        .chain(constants)
-        .chain(vars)
-        .take(MAX_SUGGESTIONS)
-        .collect()
+    let mut all: Vec<Suggestion> = vars.chain(functions).chain(constants).collect();
+    // Tri stable : le nom exact (sans la parenthèse des fonctions) en tête.
+    all.sort_by_key(|s| s.insert.trim_end_matches('(') != prefix);
+    all.truncate(MAX_SUGGESTIONS);
+    all
 }
 
 fn is_ident_char(c: char) -> bool {
@@ -492,11 +499,26 @@ mod tests {
         let labels: Vec<&str> = s.iter().map(|x| x.label.as_str()).collect();
         assert!(labels.contains(&"tan(x)"));
         assert!(labels.contains(&"tanh(x)"));
-        assert!(labels.contains(&"tva"));
-        assert_eq!(labels.last(), Some(&"tva"));
+        // Les variables passent avant les fonctions.
+        assert_eq!(labels[0], "tva");
         assert!(suggestions("", &[]).is_empty());
         let many: Vec<String> = (0..10).map(|i| format!("a{i}")).collect();
         assert_eq!(suggestions("a", &many).len(), 6);
+    }
+
+    #[test]
+    fn suggestions_nom_exact_d_abord() {
+        // Six fonctions commencent par `a` : la variable `a` reste en tête.
+        let s = suggestions("a", &["a".into()]);
+        assert_eq!(s[0].label, "a");
+        assert_eq!(s.len(), MAX_SUGGESTIONS);
+        // La constante `e` passe devant `exp(x)`.
+        assert_eq!(suggestions("e", &[])[0].label, "e");
+        assert_eq!(suggestions("log", &[])[0].label, "log(x; base)");
+        assert!(is_complete_name("a", &["a".into()]));
+        assert!(is_complete_name("pi", &[]));
+        assert!(!is_complete_name("a", &[]));
+        assert!(!is_complete_name("sin", &[]));
     }
 
     #[test]
