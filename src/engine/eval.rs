@@ -461,6 +461,32 @@ mod tests {
     }
 
     #[test]
+    fn nombres_minuscules_rapides() {
+        use std::time::{Duration, Instant};
+        let t = Instant::now();
+        assert_eq!(val("sin(1e-9999*1e-9999)"), Num::zero());
+        assert_eq!(val("(1e-9999*1e-9999) mod 3"), Num::zero());
+        assert_eq!(val("1e-999999"), Num::zero());
+        assert!(t.elapsed() < Duration::from_millis(100), "{:?}", t.elapsed());
+        // Bloc-notes en chaîne : chaque niveau reste immédiat.
+        let t = Instant::now();
+        let lines = [
+            "x = 1e-999999",
+            "y = x*x*x*x",
+            "z = y*y*y*y",
+            "w = z*z*z*z",
+            "sin(w)",
+            "w mod 3",
+            "cos(z)",
+        ];
+        let o = outcomes(&lines, AngleMode::Deg);
+        assert_eq!(o[4], Outcome::Value(Num::zero()));
+        assert_eq!(o[5], Outcome::Value(Num::zero()));
+        assert_eq!(o[6], Outcome::Value(Num::one()));
+        assert!(t.elapsed() < Duration::from_millis(100), "{:?}", t.elapsed());
+    }
+
+    #[test]
     fn imbrication_profonde() {
         let deep_parens = "(".repeat(100_000);
         let deep_neg = format!("{}1", "-".repeat(100_000));

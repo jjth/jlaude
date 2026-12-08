@@ -73,7 +73,15 @@ fn sum_series(first: DBig, mut next: impl FnMut(&DBig, i64) -> DBig) -> DBig {
 }
 
 /// Reste exact de `a / b`, du signe de `b` (calcul en entiers).
+///
+/// Si |a| < |b| et a est du signe de b (ou nul), le reste vaut a : aucun
+/// calcul, même quand les exposants sont très éloignés. Sinon, les valeurs
+/// bornées par `Num` (10^-10000 ≤ |x| < 10^10000) limitent la taille des
+/// entiers à environ 20 000 chiffres.
 fn exact_mod(a: &DBig, b: &DBig) -> DBig {
+    if is_zero(a) || (abs_raw(a) < abs_raw(b) && is_neg(a) == is_neg(b)) {
+        return a.clone();
+    }
     let (ma, ea) = (a.repr().significand().clone(), a.repr().exponent());
     let (mb, eb) = (b.repr().significand().clone(), b.repr().exponent());
     let e = ea.min(eb);
@@ -763,6 +771,12 @@ mod tests {
             Err(CalcError::DivisionByZero)
         );
         assert_eq!(percent(&n("50")).unwrap(), n("0.5"));
+        // Exposants extrêmes : immédiat.
+        let t = Instant::now();
+        assert_eq!(modulo(&n("1e-10000"), &n("3")).unwrap(), n("1e-10000"));
+        assert_eq!(modulo(&n("-1e-10000"), &n("3")).unwrap(), n("3"));
+        assert_eq!(modulo(&n("9e9999"), &n("1e-10000")).unwrap(), Num::zero());
+        assert!(t.elapsed() < Duration::from_millis(100));
     }
 
     #[test]

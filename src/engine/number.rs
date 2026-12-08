@@ -11,6 +11,9 @@ pub const WORK_PREC: usize = 50;
 /// Précision utilisée en interne pour les fonctions mathématiques.
 pub const MATH_PREC: usize = 60;
 
+/// Borne des exposants décimaux : 10^-10000 <= |x| < 10^10000 (ou x = 0).
+const MAX_EXP10: isize = 10_000;
+
 /// Nombre décimal (arrondi à `WORK_PREC` chiffres significatifs).
 #[derive(Clone, PartialEq, PartialOrd, Debug)]
 pub struct Num(DBig);
@@ -97,9 +100,20 @@ impl Num {
         &self.0
     }
 
-    /// Construit un `Num` en arrondissant à `WORK_PREC` chiffres.
+    /// Construit un `Num` en arrondissant à `WORK_PREC` chiffres ; une
+    /// valeur de valeur absolue < 10^-10000 vaut 0 (même convention
+    /// qu'`exp` et `pow` : les calculs restent bornés).
     pub(crate) fn from_raw(x: DBig) -> Num {
-        Num(x.with_precision(WORK_PREC).value())
+        let x = x.with_precision(WORK_PREC).value();
+        if x != DBig::ZERO {
+            let repr = x.repr();
+            // Exposant décimal du premier chiffre significatif.
+            let lead = repr.digits() as isize - 1 + repr.exponent();
+            if lead < -MAX_EXP10 {
+                return Num(DBig::ZERO);
+            }
+        }
+        Num(x)
     }
 
     /// Refuse les valeurs de valeur absolue >= 10^10000.
@@ -157,6 +171,16 @@ mod tests {
     fn range_boundary() {
         assert!(Num::parse_decimal("1e9999").check_range().is_ok());
         assert!(Num::parse_decimal("1e10000").check_range().is_err());
+    }
+
+    #[test]
+    fn tiny_values_flush_to_zero() {
+        assert!(Num::parse_decimal("1e-10001").is_zero());
+        assert!(!Num::parse_decimal("-1e-10000").is_zero());
+        assert!(Num::parse_decimal("-9e-10001").is_zero());
+        let t = Num::parse_decimal("1e-9999");
+        assert!(t.mul(&t).unwrap().is_zero());
+        assert!(t.div(&Num::parse_decimal("1e9999")).unwrap().is_zero());
     }
 
     #[test]
