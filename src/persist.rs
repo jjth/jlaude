@@ -10,6 +10,7 @@ const FORMAT_VERSION: u32 = 1;
 
 /// État persistant de l'application.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default)]
 pub struct SavedState {
     pub format_version: u32,
     pub lines: Vec<String>,
@@ -137,6 +138,41 @@ mod tests {
         };
         save(&t.file(), &s).unwrap();
         assert!(!t.0.join("notebook.toml.tmp").exists());
+        match load(&t.file()) {
+            Loaded::Restored(r) => assert_eq!(r, s),
+            _ => panic!("attendu Restored"),
+        }
+    }
+
+    #[test]
+    fn missing_fields_take_defaults() {
+        let t = Tmp::new();
+        std::fs::write(t.file(), "lines = [\"1+1\"]\n").unwrap();
+        match load(&t.file()) {
+            Loaded::Restored(s) => assert_eq!(
+                s,
+                SavedState {
+                    lines: vec!["1+1".into()],
+                    ..SavedState::default()
+                }
+            ),
+            _ => panic!("attendu Restored"),
+        }
+    }
+
+    #[test]
+    fn roundtrip_special_characters() {
+        let t = Tmp::new();
+        let s = SavedState {
+            lines: vec![
+                "a\"b".into(),
+                "c\\d".into(),
+                "é".into(),
+                "1\u{202F}000".into(),
+            ],
+            ..SavedState::default()
+        };
+        save(&t.file(), &s).unwrap();
         match load(&t.file()) {
             Loaded::Restored(r) => assert_eq!(r, s),
             _ => panic!("attendu Restored"),
