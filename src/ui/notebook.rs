@@ -14,6 +14,7 @@ use iced::{Border, Element, Length, Padding, Rectangle, Task, Theme, Vector, mou
 use crate::engine::{LineResult, Outcome};
 use crate::format::format_display;
 
+use super::session::{EXAMPLE_LINES, EXAMPLES};
 use super::style::{self, FONT_SIZE, LINE_HEIGHT, MONO, MONO_SEMIBOLD, UI_FONT, colors_of};
 use super::{App, Message, key_binding};
 
@@ -44,6 +45,8 @@ pub enum Cell {
     Error { short: String, full: String },
     /// Invite « Tapez un calcul… ».
     Prompt,
+    /// Résultat d'un exemple du premier lancement, en gris, non interactif.
+    Ghost(String),
 }
 
 /// Nombre de lignes dont PageUp/PageDown déplacent le curseur, pour une zone
@@ -110,12 +113,21 @@ pub fn scroll_target(line: usize, offset_y: f32, viewport_height: f32) -> Option
 /// et la colonne des résultats, une cellule de `LINE_HEIGHT` par ligne.
 /// L'éditeur ne défilant jamais lui-même, les résultats restent alignés.
 pub fn pane(app: &App) -> Element<'_, Message> {
-    let line_count = app.content.line_count().max(1);
+    let first = app.first_launch;
+    // Au premier lancement, l'éditeur est assez haut pour les exemples.
+    let line_count = app
+        .content
+        .line_count()
+        .max(if first { EXAMPLE_LINES } else { 1 });
     let cursor_line = app.content.cursor().position.line;
-    let mut cells = cells(&app.results, cursor_line);
+    let mut cells = if first {
+        app.example_values().into_iter().map(Cell::Ghost).collect()
+    } else {
+        cells(&app.results, cursor_line)
+    };
     cells.resize(line_count, Cell::Blank);
 
-    let editor = text_editor(&app.content)
+    let mut editor = text_editor(&app.content)
         .id(EDITOR)
         .on_action(Message::Edit)
         .key_binding(key_binding(app))
@@ -131,6 +143,11 @@ pub fn pane(app: &App) -> Element<'_, Message> {
             right: PAD_X,
         })
         .style(style::editor);
+    if first {
+        // Le `placeholder` d'iced 0.14 dessine le texte multiligne tel quel
+        // (même ligne de base que le contenu) tant que l'éditeur est vide.
+        editor = editor.placeholder(EXAMPLES);
+    }
 
     // Couche du dessous : surlignage de la ligne active et invite de la
     // dernière ligne vide, sous l'éditeur transparent.
@@ -218,6 +235,14 @@ pub fn pane(app: &App) -> Element<'_, Message> {
 fn result_cell(cell: Cell, line: usize, hovered: bool) -> Element<'static, Message> {
     let content: Element<'static, Message> = match cell {
         Cell::Blank | Cell::Prompt => space().into(),
+        Cell::Ghost(value) => text(value)
+            .font(MONO)
+            .size(FONT_SIZE)
+            .wrapping(Wrapping::None)
+            .style(|theme: &Theme| text::Style {
+                color: Some(colors_of(theme).muted),
+            })
+            .into(),
         Cell::Value(value) => {
             let copy: Element<'static, Message> = if hovered {
                 button(text("Copier").font(UI_FONT).size(11.0))

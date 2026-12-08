@@ -5,12 +5,14 @@ pub mod help;
 pub mod history;
 pub mod keypad;
 pub mod notebook;
+pub mod session;
 pub mod style;
 pub mod suggest;
 
 use std::cell::Cell;
+use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use iced::keyboard::{self, Modifiers};
 use iced::theme::Mode;
@@ -22,7 +24,7 @@ use iced::{Element, Length, Size, Subscription, Task, Theme, system, window};
 use crate::catalog::{self, Command, Key, KeyChord};
 use crate::engine::{AngleMode, LineResult, Outcome, evaluate_notebook};
 use crate::format::format_plain;
-use crate::persist::{self, Loaded, SavedState};
+use crate::persist::{self, SavedState};
 use history::{EditKind, History, Snapshot};
 use keypad::KeyAction;
 use style::{FONT_FILES, MIN_SIZE, NARROW_BREAKPOINT, UI_FONT};
@@ -41,21 +43,18 @@ const HINT_HEIGHT: f32 = 20.0;
 
 /// État de l'application.
 ///
-/// Les champs propres aux tâches suivantes (aide, chemin de sauvegarde,
-/// premier lancement) seront ajoutés par ces tâches.
+/// La session (premier lancement, sauvegarde, fermeture) est dans `session`.
 pub struct App {
     content: text_editor::Content,
     results: Vec<LineResult>,
     angle: AngleMode,
     /// Touche « 2nde » enfoncée : le pavé insère les fonctions secondaires.
     second: bool,
-    /// Pavé replié (valeur lue de `SavedState` ; sa sauvegarde est faite
-    /// par la tâche 14).
+    /// Pavé replié.
     keypad_collapsed: bool,
     history: History,
     theme_mode: Mode,
-    /// Instant de la dernière modification non sauvegardée (lu par la
-    /// sauvegarde automatique, tâche 14).
+    /// Instant de la dernière modification non sauvegardée (voir `session`).
     dirty_since: Option<Instant>,
     /// Plateforme macOS : raccourcis affichés avec ⌘.
     mac: bool,
@@ -65,8 +64,14 @@ pub struct App {
     suggest: suggest::State,
     /// Panneau d'aide ouvert (il remplace le pavé).
     help_open: bool,
-    /// État persistant (sa sauvegarde est faite par la tâche 14).
+    /// État persistant (aide ouverte, nombre de lancements, taille de fenêtre).
     saved: SavedState,
+    /// Fichier de sauvegarde ; `None` : rien n'est écrit.
+    save_path: Option<PathBuf>,
+    /// Premier lancement : exemples gris tant qu'il n'y a pas eu d'édition.
+    first_launch: bool,
+    /// Message discret d'une ligne, avec l'instant de son apparition.
+    notice: Option<(String, Instant)>,
     /// Hauteur estimée de la zone visible du bloc-notes, mise à jour par la
     /// vue (pour le défilement par page et la zone cliquable sous la dernière
     /// ligne).
@@ -102,31 +107,39 @@ pub enum Message {
     PickSuggestion(usize),
     /// Clic sur un exemple de l'aide : insère le texte au curseur.
     HelpInsert(String),
-    /// Battement périodique (sauvegarde automatique, tâche 14).
+    /// Battement périodique (sauvegarde automatique, fin des messages).
     Tick,
+    /// Nouvelle taille de la fenêtre.
+    Resized(Size),
+    /// Demande de fermeture : sauvegarde, puis fermeture.
+    CloseRequested(window::Id),
 }
 
 /// Lance l'application.
 pub fn run() -> iced::Result {
-    let saved = match persist::default_path().map(|p| persist::load(&p)) {
-        Some(Loaded::FirstLaunch(s) | Loaded::Restored(s) | Loaded::Recovered(s)) => s,
-        None => SavedState::default(),
+    let path = persist::default_path();
+    let (saved, origin) = match path.as_deref().map(persist::load) {
+        Some(loaded) => session::split_loaded(loaded),
+        None => (SavedState::default(), session::Origin::Restored),
     };
+    let (width, height) = session::clamp_window_size(saved.window_width, saved.window_height);
     let window = window::Settings {
-        size: Size::new(
-            saved.window_width.max(MIN_SIZE.0),
-            saved.window_height.max(MIN_SIZE.1),
-        ),
+        size: Size::new(width, height),
         min_size: Some(Size::new(MIN_SIZE.0, MIN_SIZE.1)),
         ..window::Settings::default()
     };
 
-    let mut app = iced::application(move || App::boot(&saved), App::update, App::view)
-        .title("Jlaude")
-        .default_font(UI_FONT)
-        .window(window)
-        .subscription(App::subscription)
-        .theme(App::theme);
+    let mut app = iced::application(
+        move || App::boot(saved.clone(), origin, path.clone()),
+        App::update,
+        App::view,
+    )
+    .exit_on_close_request(false)
+    .title("Jlaude")
+    .default_font(UI_FONT)
+    .window(window)
+    .subscription(App::subscription)
+    .theme(App::theme);
     for font in FONT_FILES {
         app = app.font(font);
     }
@@ -273,19 +286,26 @@ impl App {
             suggest: suggest::State::default(),
             help_open: false,
             saved: saved.clone(),
+            save_path: None,
+            first_launch: false,
+            notice: None,
             viewport_height: Cell::new(0.0),
         };
         app.reevaluate();
         app
     }
 
-    fn boot(saved: &SavedState) -> (Self, Task<Message>) {
+    fn boot(
+        saved: SavedState,
+        origin: session::Origin,
+        path: Option<PathBuf>,
+    ) -> (Self, Task<Message>) {
         let tasks = Task::batch([
             system::theme().map(Message::ThemeChanged),
             operation::focus(notebook::EDITOR),
             operation::snap_to_end(notebook::NOTEBOOK_SCROLL),
         ]);
-        (App::new(saved), tasks)
+        (App::start(saved, origin, path, Instant::now()), tasks)
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
@@ -324,6 +344,7 @@ impl App {
             Message::Key(row, col) => self.press_key(row, col),
             Message::ToggleKeypad => {
                 self.keypad_collapsed = !self.keypad_collapsed;
+                self.mark_dirty(Instant::now());
                 operation::focus(notebook::EDITOR)
             }
             Message::ThemeChanged(mode) => {
@@ -362,7 +383,18 @@ impl App {
                 self.run_command(Command::AcceptSuggestion)
             }
             Message::HelpInsert(text) => self.update(Message::InsertText(text)),
-            Message::Tick => Task::none(),
+            Message::Tick => {
+                self.tick(Instant::now());
+                Task::none()
+            }
+            Message::Resized(size) => {
+                self.resized(size, Instant::now());
+                Task::none()
+            }
+            Message::CloseRequested(id) => {
+                self.save_on_close(Instant::now());
+                window::close(id)
+            }
         }
     }
 
@@ -382,6 +414,7 @@ impl App {
             Command::ToggleHelp => {
                 self.help_open = !self.help_open;
                 self.saved.help_opened = true;
+                self.mark_dirty(Instant::now());
             }
             _ => self.suggest.clear(),
         }
@@ -404,7 +437,7 @@ impl App {
                     AngleMode::Rad => AngleMode::Deg,
                 };
                 self.reevaluate();
-                self.dirty_since = Some(Instant::now());
+                self.mark_dirty(Instant::now());
             }
             Command::CopyResult => {
                 if let Some(value) = self.result_text(self.cursor_line()) {
@@ -433,7 +466,7 @@ impl App {
             selection: None,
         });
         self.reevaluate();
-        self.dirty_since = Some(Instant::now());
+        self.mark_dirty(Instant::now());
     }
 
     /// Texte brut (`format_plain`) du résultat de la ligne, s'il y en a un.
@@ -484,9 +517,9 @@ impl App {
                 (inner - keypad::WIDTH - 12.0, size.height)
             };
             let hint = help::hint_visible(&self.saved);
-            self.viewport_height.set(
-                notebook_height - NOTEBOOK_CHROME_HEIGHT - if hint { HINT_HEIGHT } else { 0.0 },
-            );
+            let footer = f32::from(hint) + f32::from(self.notice.is_some());
+            self.viewport_height
+                .set(notebook_height - NOTEBOOK_CHROME_HEIGHT - footer * HINT_HEIGHT);
             let mut left = column![
                 actions::header(self),
                 actions::bar(self, notebook_width),
@@ -500,6 +533,16 @@ impl App {
                         color: Some(style::colors_of(theme).muted),
                     },
                 ));
+            }
+            if let Some(notice) = self.notice_text() {
+                left = left.push(
+                    text(notice)
+                        .font(UI_FONT)
+                        .size(12.0)
+                        .style(|theme: &Theme| text::Style {
+                            color: Some(style::colors_of(theme).muted),
+                        }),
+                );
             }
             let body: Element<'_, Message> = if narrow {
                 column![left, pad].spacing(12).into()
@@ -520,6 +563,9 @@ impl App {
         Subscription::batch([
             system::theme_changes().map(Message::ThemeChanged),
             iced::event::listen_with(|event, status, _window| shortcut_message(&event, status)),
+            iced::time::every(Duration::from_millis(250)).map(|_| Message::Tick),
+            window::resize_events().map(|(_, size)| Message::Resized(size)),
+            window::close_requests().map(Message::CloseRequested),
         ])
     }
 
@@ -554,7 +600,8 @@ impl App {
             // Un simple déplacement ne change pas les valeurs : seule la
             // cellule de la ligne du curseur change, ce que la vue recalcule.
             self.reevaluate();
-            self.dirty_since = Some(now);
+            self.first_launch = false;
+            self.mark_dirty(now);
         }
     }
 
