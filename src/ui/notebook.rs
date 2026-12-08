@@ -5,9 +5,7 @@ use iced::advanced::widget::{Id, operate};
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::operation::AbsoluteOffset;
 use iced::widget::text::{LineHeight, Wrapping};
-use iced::widget::{
-    Column, column, container, row, scrollable, space, stack, text, text_editor, tooltip,
-};
+use iced::widget::{Column, container, row, scrollable, space, stack, text, text_editor, tooltip};
 use iced::{Element, Length, Padding, Rectangle, Task, Theme, Vector};
 
 use crate::engine::{LineResult, Outcome};
@@ -95,10 +93,10 @@ pub fn scroll_target(line: usize, offset_y: f32, viewport_height: f32) -> Option
     }
 }
 
-/// Vue du bloc-notes : un `scrollable` contenant l'éditeur, de hauteur fixe,
+/// Carte du bloc-notes : un `scrollable` contenant l'éditeur, de hauteur fixe,
 /// et la colonne des résultats, une cellule de `LINE_HEIGHT` par ligne.
 /// L'éditeur ne défilant jamais lui-même, les résultats restent alignés.
-pub fn view(app: &App) -> Element<'_, Message> {
+pub fn pane(app: &App) -> Element<'_, Message> {
     let line_count = app.content.line_count().max(1);
     let cursor_line = app.content.cursor().position.line;
     let mut cells = cells(&app.results, cursor_line);
@@ -160,7 +158,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
 
     let lines = stack![backdrop, row![editor, results].width(Length::Fill)].width(Length::Fill);
 
-    let notebook = container(
+    container(
         scrollable(lines)
             .id(NOTEBOOK_SCROLL)
             .width(Length::Fill)
@@ -169,14 +167,8 @@ pub fn view(app: &App) -> Element<'_, Message> {
     .padding(Padding::ZERO.top(4.0).bottom(4.0))
     .width(Length::Fill)
     .height(Length::Fill)
-    .style(style::notebook_surface);
-
-    container(column![notebook])
-        .padding(16)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .style(style::window_background)
-        .into()
+    .style(style::notebook_surface)
+    .into()
 }
 
 /// Cellule de résultat d'une ligne, de hauteur `LINE_HEIGHT`.

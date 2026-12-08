@@ -1,6 +1,7 @@
 //! Interface iced : fenêtre, thème et bloc-notes.
 
 pub mod history;
+pub mod keypad;
 pub mod notebook;
 pub mod style;
 
@@ -10,12 +11,14 @@ use std::time::Instant;
 use iced::theme::Mode;
 use iced::widget::operation::{self, AbsoluteOffset};
 use iced::widget::text_editor::{self, Action, Edit, Motion, Position};
-use iced::{Size, Subscription, Task, Theme, system, window};
+use iced::widget::{column, container, responsive, row};
+use iced::{Element, Length, Size, Subscription, Task, Theme, system, window};
 
 use crate::engine::{AngleMode, LineResult, evaluate_notebook};
 use crate::persist::{self, Loaded, SavedState};
 use history::{EditKind, History, Snapshot};
-use style::{FONT_FILES, MIN_SIZE, UI_FONT};
+use keypad::KeyAction;
+use style::{FONT_FILES, MIN_SIZE, NARROW_BREAKPOINT, UI_FONT};
 
 /// Défilement, en pixels, pour une « ligne » de molette rapportée par l'éditeur
 /// (une cran de molette vaut 4 lignes : 60 px, comme le `scrollable`).
@@ -30,6 +33,11 @@ pub struct App {
     content: text_editor::Content,
     results: Vec<LineResult>,
     angle: AngleMode,
+    /// Touche « 2nde » enfoncée : le pavé insère les fonctions secondaires.
+    second: bool,
+    /// Pavé replié (valeur lue de `SavedState` ; sa sauvegarde est faite
+    /// par la tâche 14).
+    keypad_collapsed: bool,
     history: History,
     theme_mode: Mode,
     /// Instant de la dernière modification non sauvegardée (lu par la
@@ -44,6 +52,10 @@ pub enum Message {
     Edit(text_editor::Action),
     /// Insère un texte à la position du curseur (pavé, suggestions).
     InsertText(String),
+    /// Touche (rangée, colonne) du pavé.
+    Key(usize, usize),
+    /// Replie ou affiche le pavé.
+    ToggleKeypad,
     /// Le thème clair/sombre du système a changé.
     ThemeChanged(Mode),
     /// Battement périodique (sauvegarde automatique, tâche 14).
@@ -65,7 +77,7 @@ pub fn run() -> iced::Result {
         ..window::Settings::default()
     };
 
-    let mut app = iced::application(move || App::boot(&saved), App::update, notebook::view)
+    let mut app = iced::application(move || App::boot(&saved), App::update, App::view)
         .title("Jlaude")
         .default_font(UI_FONT)
         .window(window)
@@ -94,6 +106,8 @@ impl App {
             content,
             results: Vec::new(),
             angle: saved.angle,
+            second: false,
+            keypad_collapsed: saved.keypad_collapsed,
             history: History::new(),
             theme_mode: Mode::Light,
             dirty_since: None,
@@ -135,12 +149,56 @@ impl App {
                     notebook::reveal_line(self.cursor_line()),
                 ])
             }
+            Message::Key(row, col) => self.press_key(row, col),
+            Message::ToggleKeypad => {
+                self.keypad_collapsed = !self.keypad_collapsed;
+                operation::focus(notebook::EDITOR)
+            }
             Message::ThemeChanged(mode) => {
                 self.theme_mode = mode;
                 Task::none()
             }
             Message::Tick => Task::none(),
         }
+    }
+
+    /// Touche du pavé : toute modification passe par `apply_edit`.
+    fn press_key(&mut self, row: usize, col: usize) -> Task<Message> {
+        let (action, second) = keypad::press(row, col, self.second);
+        self.second = second;
+        match action {
+            KeyAction::Insert(text) => return self.update(Message::InsertText(text.to_string())),
+            KeyAction::NewLine => {
+                // Une seule étape d'annulation : le déplacement n'en crée pas.
+                self.apply_edit(Action::Move(Motion::End));
+                self.apply_edit(Action::Edit(Edit::Enter));
+            }
+            KeyAction::Backspace => self.apply_edit(Action::Edit(Edit::Backspace)),
+            KeyAction::Second => {}
+        }
+        Task::batch([
+            operation::focus(notebook::EDITOR),
+            notebook::reveal_line(self.cursor_line()),
+        ])
+    }
+
+    fn view(&self) -> Element<'_, Message> {
+        responsive(move |size| {
+            let narrow = size.width < NARROW_BREAKPOINT;
+            let pad = keypad::view(self, narrow);
+            let body: Element<'_, Message> = if narrow {
+                column![notebook::pane(self), pad].spacing(12).into()
+            } else {
+                row![notebook::pane(self), pad].spacing(12).into()
+            };
+            container(body)
+                .padding(16)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .style(style::window_background)
+                .into()
+        })
+        .into()
     }
 
     fn subscription(&self) -> Subscription<Message> {
@@ -265,6 +323,49 @@ mod tests {
         app.apply_edit(Action::Move(Motion::Up));
         assert!(!app.history.can_undo());
         assert!(app.dirty_since.is_none());
+    }
+
+    #[test]
+    fn keypad_sin_30_then_second_asin() {
+        let mut app = app_with(&[""]);
+        let _ = app.update(Message::Key(1, 0));
+        for (r, c) in [(6, 2), (7, 0)] {
+            let _ = app.update(Message::Key(r, c));
+        }
+        let _ = app.update(Message::Key(1, 1));
+        assert_eq!(app.content.text(), "sin(30cos(");
+        let _ = app.update(Message::Key(0, 0));
+        assert!(app.second);
+        let _ = app.update(Message::Key(1, 2));
+        assert!(!app.second);
+        assert!(app.content.text().ends_with("atan("));
+    }
+
+    #[test]
+    fn keypad_equals_adds_line_in_one_undo_step() {
+        let mut app = app_with(&["1+1", "2"]);
+        app.apply_edit(Action::Move(Motion::DocumentStart));
+        let _ = app.update(Message::Key(7, 3));
+        assert_eq!(
+            app.content.text(),
+            "1+1
+
+2"
+        );
+        assert_eq!(app.cursor_line(), 1);
+        let _ = app.update(Message::Key(0, 3));
+        assert_eq!(
+            app.content.text(),
+            "1+1
+2"
+        );
+    }
+
+    #[test]
+    fn toggle_keypad_flips_flag() {
+        let mut app = app_with(&[""]);
+        let _ = app.update(Message::ToggleKeypad);
+        assert!(app.keypad_collapsed);
     }
 
     #[test]

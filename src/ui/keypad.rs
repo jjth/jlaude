@@ -1,0 +1,547 @@
+//! Pavé de touches scientifique et touche « 2nde ».
+
+use iced::alignment::{Horizontal, Vertical};
+use iced::widget::{Column, Row, button, column, container, text, tooltip};
+use iced::{Border, Element, Length, Theme};
+
+use super::style::{self, UI_FONT, colors_of};
+use super::{App, Message};
+
+/// Ce que fait une touche.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyAction {
+    /// Insère un texte à la position du curseur.
+    Insert(&'static str),
+    /// Valide la ligne : nouvelle ligne sous le curseur (touche `=`).
+    NewLine,
+    /// Bascule les fonctions secondaires.
+    Second,
+    /// Efface le caractère avant le curseur.
+    Backspace,
+}
+
+/// Définition d'une touche.
+#[derive(Clone, Copy, Debug)]
+pub struct KeyDef {
+    /// Libellé affiché.
+    pub label: &'static str,
+    /// Action primaire.
+    pub action: KeyAction,
+    /// Description courte (début de l'infobulle).
+    pub tip: &'static str,
+    /// Fonction secondaire : libellé, action, description.
+    pub second: Option<(&'static str, KeyAction, &'static str)>,
+}
+
+const fn k(label: &'static str, ins: &'static str, tip: &'static str) -> KeyDef {
+    KeyDef {
+        label,
+        action: KeyAction::Insert(ins),
+        tip,
+        second: None,
+    }
+}
+
+const fn k2(
+    label: &'static str,
+    ins: &'static str,
+    tip: &'static str,
+    label2: &'static str,
+    ins2: &'static str,
+    tip2: &'static str,
+) -> KeyDef {
+    KeyDef {
+        label,
+        action: KeyAction::Insert(ins),
+        tip,
+        second: Some((label2, KeyAction::Insert(ins2), tip2)),
+    }
+}
+
+const fn special(label: &'static str, action: KeyAction, tip: &'static str) -> KeyDef {
+    KeyDef {
+        label,
+        action,
+        tip,
+        second: None,
+    }
+}
+
+/// Les 8 rangées de 4 touches du pavé.
+pub static KEYS: [[KeyDef; 4]; 8] = [
+    [
+        special(
+            "2nde",
+            KeyAction::Second,
+            "Fonctions secondaires (touches du haut)",
+        ),
+        k2("^", "^", "puissance", "%", "%", "pourcentage"),
+        k2(
+            ";",
+            ";",
+            "séparateur d'arguments",
+            "mod",
+            " mod ",
+            "reste de la division",
+        ),
+        special(
+            "⌫",
+            KeyAction::Backspace,
+            "Effacer le caractère avant le curseur",
+        ),
+    ],
+    [
+        k2("sin", "sin(", "sinus", "asin", "asin(", "arc sinus"),
+        k2("cos", "cos(", "cosinus", "acos", "acos(", "arc cosinus"),
+        k2("tan", "tan(", "tangente", "atan", "atan(", "arc tangente"),
+        k2("π", "pi", "constante pi", "e", "e", "nombre d'Euler"),
+    ],
+    [
+        k2(
+            "√",
+            "sqrt(",
+            "racine carrée",
+            "∛",
+            "cbrt(",
+            "racine cubique",
+        ),
+        k2("x²", "^2", "carré", "x³", "^3", "cube"),
+        k2(
+            "ln",
+            "ln(",
+            "logarithme népérien",
+            "eˣ",
+            "exp(",
+            "exponentielle",
+        ),
+        k2(
+            "log",
+            "log(",
+            "logarithme décimal",
+            "log₂",
+            "log2(",
+            "logarithme en base 2",
+        ),
+    ],
+    [
+        k2(
+            "(",
+            "(",
+            "parenthèse ouvrante",
+            "abs",
+            "abs(",
+            "valeur absolue",
+        ),
+        k2(
+            ")",
+            ")",
+            "parenthèse fermante",
+            "round",
+            "round(",
+            "arrondi",
+        ),
+        k2(
+            "!",
+            "!",
+            "factorielle",
+            "floor",
+            "floor(",
+            "partie entière inférieure",
+        ),
+        k2(
+            "÷",
+            "/",
+            "division",
+            "ceil",
+            "ceil(",
+            "partie entière supérieure",
+        ),
+    ],
+    [
+        k2("7", "7", "chiffre 7", "sinh", "sinh(", "sinus hyperbolique"),
+        k2(
+            "8",
+            "8",
+            "chiffre 8",
+            "cosh",
+            "cosh(",
+            "cosinus hyperbolique",
+        ),
+        k2(
+            "9",
+            "9",
+            "chiffre 9",
+            "tanh",
+            "tanh(",
+            "tangente hyperbolique",
+        ),
+        k("×", "*", "multiplication"),
+    ],
+    [
+        k2(
+            "4",
+            "4",
+            "chiffre 4",
+            "asinh",
+            "asinh(",
+            "argument sinus hyperbolique",
+        ),
+        k2(
+            "5",
+            "5",
+            "chiffre 5",
+            "acosh",
+            "acosh(",
+            "argument cosinus hyperbolique",
+        ),
+        k2(
+            "6",
+            "6",
+            "chiffre 6",
+            "atanh",
+            "atanh(",
+            "argument tangente hyperbolique",
+        ),
+        k("−", "-", "soustraction"),
+    ],
+    [
+        k("1", "1", "chiffre 1"),
+        k("2", "2", "chiffre 2"),
+        k("3", "3", "chiffre 3"),
+        k("+", "+", "addition"),
+    ],
+    [
+        k("0", "0", "chiffre 0"),
+        k(",", ",", "virgule décimale"),
+        k("ans", "ans", "résultat de la ligne précédente"),
+        special(
+            "=",
+            KeyAction::NewLine,
+            "Valider la ligne et passer à la suivante",
+        ),
+    ],
+];
+
+/// Action effectuée par la touche (`row`, `col`) quand l'état de « 2nde »
+/// est `second`, et nouvel état de « 2nde ». Sans fonction secondaire, une
+/// touche garde son rôle primaire et ne change pas l'état.
+pub fn press(row: usize, col: usize, second: bool) -> (KeyAction, bool) {
+    let key = &KEYS[row][col];
+    match (key.action, second, key.second) {
+        (KeyAction::Second, _, _) => (KeyAction::Second, !second),
+        (_, true, Some((_, action, _))) => (action, false),
+        (action, _, _) => (action, second),
+    }
+}
+
+/// Texte tapé au clavier qui produit la même insertion.
+fn typed(insert: &str) -> &str {
+    insert.trim().trim_end_matches('(')
+}
+
+/// Texte de l'infobulle : `{tip} — insère {texte} — ou tapez {texte}`.
+pub fn tooltip_text(action: KeyAction, tip: &str) -> String {
+    match action {
+        KeyAction::Insert(s) => {
+            format!("{tip} — insère {} — ou tapez {}", s.trim(), typed(s))
+        }
+        _ => tip.to_string(),
+    }
+}
+
+/// Libellés d'une touche : (petit libellé au-dessus, grand libellé). Avec
+/// « 2nde » actif, la fonction secondaire passe en grand.
+pub fn labels(key: &KeyDef, second_active: bool) -> (&'static str, &'static str) {
+    match key.second {
+        Some((label2, _, _)) if second_active => (key.label, label2),
+        Some((label2, _, _)) => (label2, key.label),
+        None => ("", key.label),
+    }
+}
+
+/// Action et description visibles pour une touche selon l'état de « 2nde ».
+fn current(key: &KeyDef, second_active: bool) -> (KeyAction, &'static str) {
+    match key.second {
+        Some((_, action, tip)) if second_active => (action, tip),
+        _ => (key.action, key.tip),
+    }
+}
+
+/// Hauteur d'une touche en disposition large.
+const KEY_HEIGHT_WIDE: f32 = 44.0;
+/// Hauteur d'une touche en disposition étroite.
+const KEY_HEIGHT_NARROW: f32 = 34.0;
+/// Largeur du pavé en disposition large.
+pub const WIDTH: f32 = 292.0;
+const SPACING: f32 = 6.0;
+
+/// Pavé complet : bouton de repli et, sauf repli, la grille de touches.
+pub fn view(app: &App, narrow: bool) -> Element<'_, Message> {
+    let toggle_label = if app.keypad_collapsed {
+        "Afficher le pavé"
+    } else {
+        "Masquer le pavé"
+    };
+    let toggle = button(text(toggle_label).font(UI_FONT).size(13.0))
+        .on_press(Message::ToggleKeypad)
+        .padding([4, 10])
+        .style(toggle_style);
+
+    let mut pad = Column::new().spacing(SPACING).push(toggle);
+    if !app.keypad_collapsed {
+        let height = if narrow {
+            KEY_HEIGHT_NARROW
+        } else {
+            KEY_HEIGHT_WIDE
+        };
+        for (r, keys) in KEYS.iter().enumerate() {
+            let cells = keys
+                .iter()
+                .enumerate()
+                .map(|(c, key)| key_view(key, r, c, app.second, height));
+            pad = pad.push(Row::with_children(cells).spacing(SPACING));
+        }
+    }
+    let pad = container(pad);
+    if narrow {
+        pad.width(Length::Fill).into()
+    } else {
+        pad.width(Length::Fixed(WIDTH)).into()
+    }
+}
+
+fn key_view(
+    key: &KeyDef,
+    row: usize,
+    col: usize,
+    second_active: bool,
+    height: f32,
+) -> Element<'static, Message> {
+    let (small, big) = labels(key, second_active);
+    let kind = match key.action {
+        KeyAction::Second => KeyKind::Toggle(second_active),
+        KeyAction::NewLine => KeyKind::Equals,
+        _ => KeyKind::Plain,
+    };
+    let content = column![
+        text(small)
+            .font(UI_FONT)
+            .size(10.0)
+            .style(|theme: &Theme| text::Style {
+                color: Some(colors_of(theme).muted),
+            }),
+        text(big).font(UI_FONT).size(16.0),
+    ]
+    .align_x(Horizontal::Center);
+    let face = container(content)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .align_x(Horizontal::Center)
+        .align_y(Vertical::Center);
+    let btn = button(face)
+        .on_press(Message::Key(row, col))
+        .width(Length::Fill)
+        .height(Length::Fixed(height))
+        .padding(0)
+        .style(move |theme: &Theme, status| key_style(theme, status, kind));
+    let (action, tip) = current(key, second_active);
+    tooltip(
+        btn,
+        container(text(tooltip_text(action, tip)).font(UI_FONT).size(13.0))
+            .padding(8)
+            .style(style::tooltip_box),
+        tooltip::Position::Top,
+    )
+    .into()
+}
+
+/// Apparence d'une touche.
+#[derive(Clone, Copy)]
+enum KeyKind {
+    Plain,
+    Equals,
+    /// « 2nde » ; `true` quand les fonctions secondaires sont actives
+    /// (la touche reste visiblement enfoncée).
+    Toggle(bool),
+}
+
+fn key_style(theme: &Theme, status: button::Status, kind: KeyKind) -> button::Style {
+    let c = colors_of(theme);
+    let filled = matches!(kind, KeyKind::Equals | KeyKind::Toggle(true));
+    let (background, text_color) = if filled {
+        let mut a = c.accent;
+        if matches!(status, button::Status::Hovered) {
+            a.a = 0.85;
+        }
+        (a, iced::Color::WHITE)
+    } else {
+        let bg = match status {
+            button::Status::Hovered => c.active_line,
+            button::Status::Pressed => c.selection,
+            _ => c.surface,
+        };
+        (bg, c.text)
+    };
+    button::Style {
+        background: Some(background.into()),
+        text_color,
+        border: Border {
+            color: if filled { c.accent } else { c.border },
+            width: 1.0,
+            radius: 8.0.into(),
+        },
+        ..button::Style::default()
+    }
+}
+
+fn toggle_style(theme: &Theme, status: button::Status) -> button::Style {
+    let c = colors_of(theme);
+    let bg = match status {
+        button::Status::Hovered | button::Status::Pressed => c.active_line,
+        _ => c.surface,
+    };
+    button::Style {
+        background: Some(bg.into()),
+        text_color: c.accent,
+        border: Border {
+            color: c.border,
+            width: 1.0,
+            radius: 6.0.into(),
+        },
+        ..button::Style::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::catalog;
+    use crate::engine::{AngleMode, CalcError, Outcome, evaluate_notebook};
+
+    fn all_inserts() -> Vec<&'static str> {
+        let mut v = Vec::new();
+        for key in KEYS.iter().flatten() {
+            if let KeyAction::Insert(s) = key.action {
+                v.push(s);
+            }
+            if let Some((_, KeyAction::Insert(s), _)) = key.second {
+                v.push(s);
+            }
+        }
+        v
+    }
+
+    /// Expression complète construite autour de l'insertion `s`.
+    fn wrap(s: &str) -> String {
+        let t = s.trim();
+        if s.ends_with('(') {
+            format!("{s}1)")
+        } else if t == ";" {
+            "log(8;2)".to_string()
+        } else if t == "mod" {
+            "7 mod 2".to_string()
+        } else if t == ")" {
+            "(1)".to_string()
+        } else if t == "!" || t == "%" {
+            format!("3{s}")
+        } else if t.chars().all(|c| c.is_ascii_alphabetic()) {
+            format!("1 * {t}")
+        } else {
+            format!("1{s}2")
+        }
+    }
+
+    #[test]
+    fn every_insert_is_understood_by_the_engine() {
+        let inserts = all_inserts();
+        assert!(inserts.len() > 40);
+        for s in inserts {
+            let expr = wrap(s);
+            let lines = ["1", expr.as_str()];
+            let results = evaluate_notebook(&lines, AngleMode::Deg);
+            if let Outcome::Error(e) = &results[1].outcome {
+                assert!(
+                    !matches!(
+                        e,
+                        CalcError::UnknownFunction { .. } | CalcError::UnexpectedChar(_)
+                    ),
+                    "{s:?} -> {expr:?} : {e}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn function_tips_match_the_catalog() {
+        for key in KEYS.iter().flatten() {
+            let secondary = key.second.map(|(_, a, t)| (a, t));
+            for (action, tip) in std::iter::once((key.action, key.tip)).chain(secondary) {
+                if let KeyAction::Insert(s) = action
+                    && let Some(name) = s.strip_suffix('(').filter(|n| !n.is_empty())
+                {
+                    let info = catalog::function(name)
+                        .unwrap_or_else(|| panic!("{name} absent du catalogue"));
+                    assert!(info.label.starts_with(tip), "{tip} / {}", info.label);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn layout_is_eight_rows_of_four() {
+        assert_eq!(KEYS.len(), 8);
+        assert_eq!(KEYS[0][0].action, KeyAction::Second);
+        assert_eq!(KEYS[0][3].action, KeyAction::Backspace);
+        assert_eq!(KEYS[7][3].action, KeyAction::NewLine);
+    }
+
+    #[test]
+    fn press_primary_keeps_second_state() {
+        assert_eq!(press(1, 0, false), (KeyAction::Insert("sin("), false));
+        assert_eq!(press(2, 1, false), (KeyAction::Insert("^2"), false));
+    }
+
+    #[test]
+    fn press_second_key_toggles() {
+        assert_eq!(press(0, 0, false), (KeyAction::Second, true));
+        assert_eq!(press(0, 0, true), (KeyAction::Second, false));
+    }
+
+    #[test]
+    fn press_with_second_inserts_secondary_and_resets() {
+        assert_eq!(press(1, 0, true), (KeyAction::Insert("asin("), false));
+        assert_eq!(press(2, 1, true), (KeyAction::Insert("^3"), false));
+    }
+
+    #[test]
+    fn press_without_secondary_keeps_primary_and_state() {
+        assert_eq!(press(6, 0, true), (KeyAction::Insert("1"), true));
+        assert_eq!(press(7, 3, true), (KeyAction::NewLine, true));
+        assert_eq!(press(0, 3, true), (KeyAction::Backspace, true));
+    }
+
+    #[test]
+    fn tooltip_text_format() {
+        assert_eq!(
+            tooltip_text(KeyAction::Insert("sin("), "sinus"),
+            "sinus — insère sin( — ou tapez sin"
+        );
+        assert_eq!(
+            tooltip_text(KeyAction::Insert("/"), "division"),
+            "division — insère / — ou tapez /"
+        );
+        assert_eq!(
+            tooltip_text(KeyAction::Insert(" mod "), "reste"),
+            "reste — insère mod — ou tapez mod"
+        );
+        assert_eq!(tooltip_text(KeyAction::Backspace, "Effacer"), "Effacer");
+    }
+
+    #[test]
+    fn labels_swap_with_second() {
+        let sin = &KEYS[1][0];
+        assert_eq!(labels(sin, false), ("asin", "sin"));
+        assert_eq!(labels(sin, true), ("sin", "asin"));
+        assert_eq!(labels(&KEYS[6][0], true), ("", "1"));
+    }
+}
