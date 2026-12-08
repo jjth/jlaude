@@ -35,7 +35,7 @@ jobs:
           version="$(cargo pkgid | sed 's/.*[#@]//')"
           name="jlaude-${version}-linux-x86_64"
           mkdir -p "dist/${name}/licences"
-          cp target/dist/jlaude "dist/${name}/"
+          cp target/dist/jlaude LICENSE "dist/${name}/"
           cp assets/fonts/*-OFL.txt assets/icons/LICENSE-lucide.txt "dist/${name}/licences/"
           tar -C dist -czf "dist/${name}.tar.gz" "${name}"
           echo "ARCHIVE=dist/${name}.tar.gz" >> "$GITHUB_ENV"
@@ -66,6 +66,7 @@ jobs:
           $name = "jlaude-$version-windows-x86_64"
           New-Item -ItemType Directory -Force "dist/$name/licences" | Out-Null
           Copy-Item target/dist/jlaude.exe "dist/$name/Jlaude.exe"
+          Copy-Item LICENSE "dist/$name/LICENSE.txt"
           Copy-Item assets/fonts/*-OFL.txt, assets/icons/LICENSE-lucide.txt "dist/$name/licences/"
           Compress-Archive -Path "dist/$name" -DestinationPath "dist/$name.zip"
           "ARCHIVE=dist/$name.zip" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
@@ -102,6 +103,7 @@ jobs:
             target/x86_64-apple-darwin/dist/jlaude
           sed "s/@VERSION@/${version}/g" packaging/macos/Info.plist > "${app}/Contents/Info.plist"
           cp assets/fonts/*-OFL.txt assets/icons/LICENSE-lucide.txt "${app}/Contents/Resources/licences/"
+          cp LICENSE "${app}/Contents/Resources/"
           # Signature « ad hoc » : sans compte développeur Apple, macOS
           # demandera une confirmation au premier lancement.
           codesign --force --deep --sign - "${app}"
