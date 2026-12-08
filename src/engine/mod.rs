@@ -1,6 +1,7 @@
 //! Moteur de calcul décimal.
 
 pub mod error;
+pub(crate) mod lexer;
 pub mod number;
 
 pub use error::CalcError;
