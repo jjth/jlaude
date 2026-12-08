@@ -84,8 +84,8 @@ Les choix détaillés ci-dessous ont été proposés par le rédacteur et accept
 
 ```
 ┌ Jlaude ──────────────────── DEG ┬───────────────────┐
-│ 12 * (3 + 4)                 84 │ sin cos tan  π    │
-│ tva = 0,2                   0,2 │  √  x²  ln  log   │
+│ tva = 0,2                   0,2 │ sin cos tan  π    │
+│ 12 * (3 + 4)                 84 │  √  x²  ln  log   │
 │ ans * (1 + tva)           100,8 │  (   )   !   ÷    │
 │ sin(30) + 1|                1,5 │  7   8   9   ×    │
 │ Tapez un calcul…                │  4   5   6   −    │
