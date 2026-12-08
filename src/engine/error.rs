@@ -34,6 +34,8 @@ pub enum CalcError {
     NeedsParens { name: String, syntax: String },
     /// Mauvais nombre d'arguments.
     WrongArgCount { name: String, syntax: String },
+    /// Imbrication trop profonde (parenthèses, opérateurs, appels).
+    TooComplex,
 }
 
 impl CalcError {
@@ -70,6 +72,7 @@ impl fmt::Display for CalcError {
             CalcError::WrongArgCount { syntax, .. } => {
                 write!(f, "Nombre d'arguments incorrect : {syntax}")
             }
+            CalcError::TooComplex => write!(f, "Expression trop complexe"),
         }
     }
 }
@@ -102,6 +105,14 @@ mod tests {
             }
             .to_string(),
             "sin s'utilise avec des parenthèses : sin(x)"
+        );
+    }
+
+    #[test]
+    fn trop_complexe() {
+        assert_eq!(
+            CalcError::TooComplex.to_string(),
+            "Expression trop complexe"
         );
     }
 

@@ -3,8 +3,6 @@
 //! Tout se calcule à `MATH_PREC` chiffres significatifs, puis le résultat
 //! s'arrondit à `WORK_PREC` (via `Num::from_raw`) et passe `check_range`.
 
-#![allow(dead_code)] // consommé par l'évaluateur (tâche 6)
-
 use std::str::FromStr;
 use std::sync::OnceLock;
 

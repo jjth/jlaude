@@ -1,11 +1,12 @@
 //! Analyse syntaxique (descente récursive).
 
-#![allow(dead_code)] // consommé par l'évaluateur (tâche 6)
-
 use super::error::CalcError;
 use super::lexer::{Tok, lex};
 use super::number::Num;
 use crate::catalog;
+
+/// Profondeur maximale d'imbrication, pour l'analyse comme pour l'arbre.
+pub(crate) const MAX_DEPTH: usize = 200;
 
 /// Opérateur binaire.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -19,10 +20,15 @@ pub(crate) enum BinOp {
 }
 
 /// Arbre syntaxique d'une expression.
+///
+/// Sa profondeur ne dépasse jamais `MAX_DEPTH`.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Expr {
     Num(Num),
     Var(String),
+    /// Identifiant qui n'est pas une fonction, suivi de `(` : multiplication
+    /// implicite s'il est défini, « Fonction inconnue » sinon.
+    VarParen(String),
     Neg(Box<Expr>),
     Bin(BinOp, Box<Expr>, Box<Expr>),
     Fact(Box<Expr>),
@@ -37,10 +43,24 @@ pub(crate) enum Line {
     Assign(String, Expr),
 }
 
+/// Expression accompagnée de sa profondeur (0 pour une feuille).
+type Node = (Expr, usize);
+
+/// Construit un nœud au-dessus d'enfants de profondeur maximale `child`.
+fn node(e: Expr, child: usize) -> Result<Node, CalcError> {
+    if child >= MAX_DEPTH {
+        Err(CalcError::TooComplex)
+    } else {
+        Ok((e, child + 1))
+    }
+}
+
 struct Parser {
     toks: Vec<(Tok, usize)>,
     chars: Vec<char>,
     pos: usize,
+    /// Niveau de récursion courant de l'analyseur.
+    nesting: usize,
 }
 
 impl Parser {
@@ -56,6 +76,21 @@ impl Parser {
         self.pos += 1;
     }
 
+    /// Exécute `f` un niveau de récursion plus bas ; `TooComplex` au-delà
+    /// de `MAX_DEPTH`, pour ne jamais épuiser la pile.
+    fn nested<T>(
+        &mut self,
+        f: impl FnOnce(&mut Self) -> Result<T, CalcError>,
+    ) -> Result<T, CalcError> {
+        if self.nesting >= MAX_DEPTH {
+            return Err(CalcError::TooComplex);
+        }
+        self.nesting += 1;
+        let r = f(self);
+        self.nesting -= 1;
+        r
+    }
+
     /// Erreur pour le jeton courant : fin de texte ou caractère inattendu.
     fn unexpected(&self) -> CalcError {
         match self.toks.get(self.pos) {
@@ -66,15 +101,17 @@ impl Parser {
     }
 
     fn line(&mut self) -> Result<Line, CalcError> {
+        // Tout identifiant suivi de `=` est une affectation ; les noms
+        // réservés sont refusés à l'évaluation.
         let assign = match (self.peek(), self.peek_at(1)) {
-            (Some(Tok::Ident(n)), Some(Tok::Eq)) if !catalog::is_function(n) => Some(n.clone()),
+            (Some(Tok::Ident(n)), Some(Tok::Eq)) => Some(n.clone()),
             _ => None,
         };
         let line = if let Some(name) = assign {
             self.pos += 2;
-            Line::Assign(name, self.sum()?)
+            Line::Assign(name, self.sum()?.0)
         } else {
-            let e = self.sum()?;
+            let (e, _) = self.sum()?;
             // `=` final seul : ignoré.
             if self.peek() == Some(&Tok::Eq) && self.pos + 1 == self.toks.len() {
                 self.bump();
@@ -87,22 +124,22 @@ impl Parser {
         Ok(line)
     }
 
-    fn sum(&mut self) -> Result<Expr, CalcError> {
-        let mut left = self.term()?;
+    fn sum(&mut self) -> Result<Node, CalcError> {
+        let (mut left, mut d) = self.term()?;
         loop {
             let op = match self.peek() {
                 Some(Tok::Plus) => BinOp::Add,
                 Some(Tok::Minus) => BinOp::Sub,
-                _ => return Ok(left),
+                _ => return Ok((left, d)),
             };
             self.bump();
-            let right = self.term()?;
-            left = Expr::Bin(op, Box::new(left), Box::new(right));
+            let (right, dr) = self.term()?;
+            (left, d) = node(Expr::Bin(op, Box::new(left), Box::new(right)), d.max(dr))?;
         }
     }
 
-    fn term(&mut self) -> Result<Expr, CalcError> {
-        let mut left = self.unary()?;
+    fn term(&mut self) -> Result<Node, CalcError> {
+        let (mut left, mut d) = self.unary()?;
         loop {
             let prev_is_num = self.pos > 0 && matches!(self.toks[self.pos - 1].0, Tok::Num(_));
             let op = match self.peek() {
@@ -120,80 +157,94 @@ impl Parser {
                 }
                 Some(Tok::Ident(_) | Tok::LParen | Tok::Sqrt) => BinOp::Mul,
                 Some(Tok::Num(_)) if !prev_is_num => BinOp::Mul,
-                _ => return Ok(left),
+                _ => return Ok((left, d)),
             };
-            let right = self.unary()?;
-            left = Expr::Bin(op, Box::new(left), Box::new(right));
+            let (right, dr) = self.unary()?;
+            (left, d) = node(Expr::Bin(op, Box::new(left), Box::new(right)), d.max(dr))?;
         }
     }
 
-    fn unary(&mut self) -> Result<Expr, CalcError> {
+    fn unary(&mut self) -> Result<Node, CalcError> {
         if self.peek() == Some(&Tok::Minus) {
             self.bump();
-            return Ok(Expr::Neg(Box::new(self.unary()?)));
+            let (e, d) = self.nested(Self::unary)?;
+            return node(Expr::Neg(Box::new(e)), d);
         }
         self.power()
     }
 
-    fn power(&mut self) -> Result<Expr, CalcError> {
-        let base = self.postfix()?;
+    fn power(&mut self) -> Result<Node, CalcError> {
+        let (base, db) = self.postfix()?;
         if self.peek() == Some(&Tok::Caret) {
             self.bump();
-            let exp = self.unary()?;
-            return Ok(Expr::Bin(BinOp::Pow, Box::new(base), Box::new(exp)));
+            let (exp, de) = self.nested(Self::unary)?;
+            return node(
+                Expr::Bin(BinOp::Pow, Box::new(base), Box::new(exp)),
+                db.max(de),
+            );
         }
-        Ok(base)
+        Ok((base, db))
     }
 
-    fn postfix(&mut self) -> Result<Expr, CalcError> {
-        let mut e = self.primary()?;
+    fn postfix(&mut self) -> Result<Node, CalcError> {
+        let (mut e, mut d) = self.primary()?;
         loop {
-            match self.peek() {
-                Some(Tok::Bang) => e = Expr::Fact(Box::new(e)),
-                Some(Tok::Percent) => e = Expr::Percent(Box::new(e)),
-                _ => return Ok(e),
-            }
+            (e, d) = match self.peek() {
+                Some(Tok::Bang) => node(Expr::Fact(Box::new(e)), d)?,
+                Some(Tok::Percent) => node(Expr::Percent(Box::new(e)), d)?,
+                _ => return Ok((e, d)),
+            };
             self.bump();
         }
     }
 
-    fn primary(&mut self) -> Result<Expr, CalcError> {
+    fn primary(&mut self) -> Result<Node, CalcError> {
         match self.peek().cloned() {
             Some(Tok::Num(n)) => {
                 self.bump();
-                Ok(Expr::Num(n))
+                Ok((Expr::Num(n), 0))
             }
             Some(Tok::Ident(name)) => {
                 self.bump();
+                let paren = self.peek() == Some(&Tok::LParen);
                 if let Some(info) = catalog::function(&name) {
-                    if self.peek() != Some(&Tok::LParen) {
+                    if !paren {
                         return Err(CalcError::NeedsParens {
                             name,
                             syntax: info.syntax.to_string(),
                         });
                     }
                     self.bump();
-                    let mut args = vec![self.sum()?];
-                    while self.peek() == Some(&Tok::Semi) {
-                        self.bump();
-                        args.push(self.sum()?);
-                    }
-                    self.expect_rparen()?;
-                    Ok(Expr::Call(name, args))
+                    self.nested(|p| {
+                        let (first, mut d) = p.sum()?;
+                        let mut args = vec![first];
+                        while p.peek() == Some(&Tok::Semi) {
+                            p.bump();
+                            let (a, da) = p.sum()?;
+                            args.push(a);
+                            d = d.max(da);
+                        }
+                        p.expect_rparen()?;
+                        node(Expr::Call(name, args), d)
+                    })
+                } else if paren {
+                    Ok((Expr::VarParen(name), 0))
                 } else {
-                    Ok(Expr::Var(name))
+                    Ok((Expr::Var(name), 0))
                 }
             }
             Some(Tok::LParen) => {
                 self.bump();
-                let e = self.sum()?;
-                self.expect_rparen()?;
-                Ok(e)
+                self.nested(|p| {
+                    let e = p.sum()?;
+                    p.expect_rparen()?;
+                    Ok(e)
+                })
             }
             Some(Tok::Sqrt) => {
                 self.bump();
-                let arg = self.primary()?;
-                Ok(Expr::Call("sqrt".into(), vec![arg]))
+                let (arg, d) = self.nested(Self::primary)?;
+                node(Expr::Call("sqrt".into(), vec![arg]), d)
             }
             _ => Err(self.unexpected()),
         }
@@ -216,8 +267,18 @@ pub(crate) fn parse(src: &str) -> Result<Line, CalcError> {
         toks,
         chars: src.chars().collect(),
         pos: 0,
+        nesting: 0,
     };
     p.line()
+}
+
+/// Nom affecté par la ligne (`nom = …`), même si la suite est invalide.
+pub(crate) fn assign_target(src: &str) -> Option<String> {
+    let (head, _) = src.split_once('=')?;
+    match lex(head).ok()?.as_slice() {
+        [(Tok::Ident(n), _)] => Some(n.clone()),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -228,6 +289,7 @@ mod tests {
         match e {
             Expr::Num(n) => n.raw().to_string(),
             Expr::Var(v) => v.clone(),
+            Expr::VarParen(v) => format!("{v}?"),
             Expr::Neg(a) => format!("-({})", show(a)),
             Expr::Bin(op, a, b) => {
                 let c = match op {
@@ -315,5 +377,53 @@ mod tests {
         assert_eq!(err("a = b = 2"), CalcError::UnexpectedChar('='));
         assert_eq!(err("1+2)"), CalcError::UnexpectedChar(')'));
         assert_eq!(err("x²"), CalcError::UnexpectedChar('²'));
+    }
+
+    #[test]
+    fn identifiant_suivi_de_parenthese() {
+        assert_eq!(p("sni(30)"), "(sni?*30)");
+        assert_eq!(p("x(2)^2"), "(x?*(2^2))");
+    }
+
+    #[test]
+    fn affectation_de_nom_reserve() {
+        assert_eq!(p("sin = 3"), "sin:=3");
+        assert_eq!(p("π = 3"), "pi:=3");
+    }
+
+    #[test]
+    fn cible_d_affectation() {
+        assert_eq!(assign_target("x = 2 +"), Some("x".into()));
+        assert_eq!(assign_target(" tva= 0,2, 3"), Some("tva".into()));
+        assert_eq!(assign_target("2 = x"), None);
+        assert_eq!(assign_target("x + 1"), None);
+        assert_eq!(assign_target("x y = 1"), None);
+    }
+
+    #[test]
+    fn imbrication_limitee() {
+        let ok = format!("{}1{}", "(".repeat(MAX_DEPTH), ")".repeat(MAX_DEPTH));
+        assert!(parse(&ok).is_ok());
+        let ko = format!(
+            "{}1{}",
+            "(".repeat(MAX_DEPTH + 1),
+            ")".repeat(MAX_DEPTH + 1)
+        );
+        assert_eq!(err(&ko), CalcError::TooComplex);
+        assert_eq!(err(&"(".repeat(100_000)), CalcError::TooComplex);
+        assert_eq!(err(&"-".repeat(100_000)), CalcError::TooComplex);
+        assert_eq!(
+            err(&format!("{}1", "-".repeat(100_000))),
+            CalcError::TooComplex
+        );
+        assert!(parse(&format!("1{}", "+1".repeat(MAX_DEPTH))).is_ok());
+        assert_eq!(
+            err(&format!("1{}", "+1".repeat(MAX_DEPTH + 1))),
+            CalcError::TooComplex
+        );
+        assert_eq!(
+            err(&format!("1{}", "!".repeat(100_000))),
+            CalcError::TooComplex
+        );
     }
 }

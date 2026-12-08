@@ -93,7 +93,6 @@ impl Num {
     }
 
     /// Accès à la valeur brute (utilisé par les fonctions mathématiques).
-    #[allow(dead_code)] // utilisé par `math`, lui-même consommé à la tâche 6
     pub(crate) fn raw(&self) -> &DBig {
         &self.0
     }
