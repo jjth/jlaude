@@ -6,8 +6,8 @@ use iced::alignment::{Horizontal, Vertical};
 use iced::widget::operation::AbsoluteOffset;
 use iced::widget::text::{LineHeight, Wrapping};
 use iced::widget::{
-    Column, button, column, container, mouse_area, row, scrollable, space, stack, text,
-    text_editor, tooltip,
+    Column, button, container, mouse_area, row, scrollable, space, stack, text, text_editor,
+    tooltip,
 };
 use iced::{Border, Element, Length, Padding, Rectangle, Task, Theme, Vector, mouse};
 
@@ -178,20 +178,7 @@ pub fn pane(app: &App) -> Element<'_, Message> {
 
     let lines = stack![backdrop, row![editor, results].width(Length::Fill)].width(Length::Fill);
 
-    // Sous la dernière ligne, un clic place le curseur en fin de document.
-    let filler_height = (app.viewport_height.get() - editor_height(line_count) - 4.0).max(0.0);
-    let lines = column![
-        lines,
-        mouse_area(
-            space()
-                .width(Length::Fill)
-                .height(Length::Fixed(filler_height))
-        )
-        .interaction(mouse::Interaction::Text)
-        .on_press(Message::FocusEnd)
-    ];
-
-    container(
+    let card = container(
         scrollable(lines)
             .id(NOTEBOOK_SCROLL)
             .width(Length::Fill)
@@ -200,7 +187,18 @@ pub fn pane(app: &App) -> Element<'_, Message> {
     .padding(Padding::ZERO.top(4.0).bottom(4.0))
     .width(Length::Fill)
     .height(Length::Fill)
-    .style(style::notebook_surface)
+    .style(style::notebook_surface);
+
+    // Couche du dessous : un clic que ni l'éditeur ni les résultats n'ont
+    // traité (sous la dernière ligne) place le curseur en fin de document.
+    // Le `stack` ne transmet l'événement à la couche du dessous que s'il n'est
+    // pas capturé et que le curseur n'est pas au-dessus d'un widget interactif.
+    stack![
+        mouse_area(space().width(Length::Fill).height(Length::Fill)).on_press(Message::FocusEnd),
+        card
+    ]
+    .width(Length::Fill)
+    .height(Length::Fill)
     .into()
 }
 

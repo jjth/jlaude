@@ -32,8 +32,7 @@ const WHEEL_LINE_PX: f32 = 15.0;
 /// Marge autour du contenu de la fenêtre.
 const WINDOW_PADDING: f32 = 16.0;
 /// Hauteur estimée (marges, en-tête, barre d'actions) à retirer de la fenêtre
-/// pour obtenir la zone visible du bloc-notes. Légèrement par excès : mieux
-/// vaut une zone cliquable un peu courte qu'un défilement superflu.
+/// pour obtenir la zone visible du bloc-notes ; sert à la taille d'une page.
 const NOTEBOOK_CHROME_HEIGHT: f32 = 150.0;
 
 /// État de l'application.
@@ -152,6 +151,27 @@ fn chord(
     })
 }
 
+/// Raccourci d'un événement clavier que l'éditeur n'a pas traité (il n'a pas
+/// le focus : clic ailleurs…). Quand l'éditeur a le focus, il capture
+/// l'appui et publie lui-même la commande : pas de double déclenchement.
+fn shortcut_message(event: &iced::Event, status: iced::event::Status) -> Option<Message> {
+    if status == iced::event::Status::Captured {
+        return None;
+    }
+    let iced::Event::Keyboard(keyboard::Event::KeyPressed {
+        key,
+        physical_key,
+        modifiers,
+        text,
+        ..
+    }) = event
+    else {
+        return None;
+    };
+    let chord = chord(key, *physical_key, *modifiers, text.as_deref())?;
+    catalog::command_for(&chord).map(Message::Command)
+}
+
 /// Traduit un appui de touche : les raccourcis du catalogue passent avant le
 /// comportement par défaut de l'éditeur (Ctrl+Maj+C copie le résultat, non la
 /// sélection). Tab et Échap ne valent que s'il y a des suggestions.
@@ -173,6 +193,14 @@ fn key_binding(app: &App) -> impl Fn(KeyPress) -> Option<Binding<Message>> + use
             && (has_suggestions || !matches!(cmd, Command::AcceptSuggestion | Command::Dismiss))
         {
             return Some(Binding::Custom(Message::Command(cmd)));
+        }
+        // Échap ne fait pas perdre le focus à l'éditeur ; sans suggestion il
+        // ne fait rien.
+        if matches!(
+            press.key,
+            keyboard::Key::Named(keyboard::key::Named::Escape)
+        ) {
+            return None;
         }
         // Page précédente/suivante : l'éditeur occupe toute la hauteur du
         // document, son propre « page » irait au début ou à la fin.
@@ -404,7 +432,10 @@ impl App {
     }
 
     fn subscription(&self) -> Subscription<Message> {
-        system::theme_changes().map(Message::ThemeChanged)
+        Subscription::batch([
+            system::theme_changes().map(Message::ThemeChanged),
+            iced::event::listen_with(|event, status, _window| shortcut_message(&event, status)),
+        ])
     }
 
     fn theme(&self) -> Theme {
@@ -447,6 +478,13 @@ impl App {
         let lines: Vec<String> = self.content.lines().map(|l| l.text.into_owned()).collect();
         let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
         self.results = evaluate_notebook(&refs, self.angle);
+        // La sortie du survol n'est pas signalée si la cellule disparaît.
+        if self
+            .hovered
+            .is_some_and(|line| self.result_text(line).is_none())
+        {
+            self.hovered = None;
+        }
     }
 
     fn cursor_line(&self) -> usize {
@@ -767,5 +805,85 @@ mod tests {
         assert_eq!(app.hovered, Some(0));
         let _ = app.update(Message::HoverResult(None));
         assert_eq!(app.hovered, None);
+    }
+
+    fn press(
+        key: keyboard::Key,
+        physical: Physical,
+        modifiers: Modifiers,
+        text: Option<&str>,
+    ) -> KeyPress {
+        KeyPress {
+            key,
+            modified_key: character("c"),
+            physical_key: physical,
+            modifiers,
+            text: text.map(Into::into),
+            status: text_editor::Status::Focused { is_hovered: false },
+        }
+    }
+
+    #[test]
+    fn key_binding_maps_ctrl_shift_c_to_copy_result() {
+        let app = app_with(&["1+1"]);
+        let binding = key_binding(&app)(press(
+            character("c"),
+            Physical::Code(Code::KeyC),
+            Modifiers::CTRL | Modifiers::SHIFT,
+            None,
+        ));
+        assert!(matches!(
+            binding,
+            Some(Binding::Custom(Message::Command(Command::CopyResult)))
+        ));
+    }
+
+    #[test]
+    fn key_binding_escape_does_not_unfocus_without_suggestions() {
+        let app = app_with(&["1+1"]);
+        let binding = key_binding(&app)(press(
+            keyboard::Key::Named(Named::Escape),
+            Physical::Code(Code::Escape),
+            Modifiers::empty(),
+            None,
+        ));
+        assert!(binding.is_none());
+    }
+
+    #[test]
+    fn shortcut_message_handles_uncaptured_key_presses_only() {
+        use iced::event::Status;
+        let event = iced::Event::Keyboard(keyboard::Event::KeyPressed {
+            key: character("z"),
+            modified_key: character("z"),
+            physical_key: Physical::Code(Code::KeyZ),
+            location: keyboard::Location::Standard,
+            modifiers: Modifiers::CTRL,
+            text: None,
+            repeat: false,
+        });
+        assert!(matches!(
+            shortcut_message(&event, Status::Ignored),
+            Some(Message::Command(Command::Undo))
+        ));
+        assert!(shortcut_message(&event, Status::Captured).is_none());
+        let other = iced::Event::Keyboard(keyboard::Event::ModifiersChanged(Modifiers::CTRL));
+        assert!(shortcut_message(&other, Status::Ignored).is_none());
+    }
+
+    #[test]
+    fn stale_hover_is_cleared_when_value_disappears() {
+        let mut app = app_with(&["1+1", "2*3"]);
+        let _ = app.update(Message::HoverResult(Some(1)));
+        app.apply_edit(Action::SelectAll);
+        app.apply_edit(Action::Edit(Edit::Backspace));
+        assert_eq!(app.hovered, None);
+        // Après annulation, la valeur revient mais pas le survol.
+        let _ = app.update(Message::Command(Command::Undo));
+        assert_eq!(app.hovered, None);
+        // Survol conservé tant que la ligne a une valeur.
+        let _ = app.update(Message::HoverResult(Some(0)));
+        type_text(&mut app, "1");
+        assert_eq!(app.hovered, Some(0));
     }
 }
