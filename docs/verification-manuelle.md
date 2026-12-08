@@ -155,10 +155,10 @@ Partir d'un premier lancement (voir Préparation).
 | Variable inconnue | `x+1` sans définition | « Variable inconnue : x » | [ ] | [ ] | [ ] |
 | Redéfinition | `a=1`, `a`, `a=2`, `a` | `1`, `1`, `2`, `2` | [ ] | [ ] | [ ] |
 | Clic sur un résultat | Cliquer sur le résultat `84` | `84` est inséré à la position du curseur dans la ligne active ; le focus reste dans l'éditeur | [ ] | [ ] | [ ] |
-| Précision affichée | Cliquer sur le résultat `1 234 567,89` | Insère la valeur telle qu'affichée | [ ] | [ ] | [ ] |
+| Précision affichée | Cliquer sur le résultat `1 234 567,89` (espaces fines insécables U+202F) | Insère la valeur telle qu'affichée (avec la précision affichée) | [ ] | [ ] | [ ] |
 | Survol : bouton « Copier » | Survoler un résultat | Bouton « Copier » visible, curseur « main », infobulle « Cliquer pour insérer » | [ ] | [ ] | [ ] |
 | Copier, puis coller | Cliquer sur « Copier » sur `84`, coller ailleurs | `84` | [ ] | [ ] | [ ] |
-| Copie sans séparateur de milliers | Copier le résultat `1 234 567,89` | Collé : `1234567,89` | [ ] | [ ] | [ ] |
+| Copie sans séparateur de milliers | Copier le résultat `1 234 567,89` (espaces fines insécables U+202F) | Collé : `1234567,89` (format brut : sans séparateur de milliers, virgule décimale, signe `-` ASCII) | [ ] | [ ] | [ ] |
 | Survol obsolète | Survoler un résultat, puis modifier la ligne pour le vider | Le bouton « Copier » ne reste pas affiché | [ ] | [ ] | [ ] |
 | Recalcul en cascade | Modifier la ligne `tva = 0,2` en `0,5` | Les lignes dépendantes sont à jour immédiatement | [ ] | [ ] | [ ] |
 
@@ -172,6 +172,7 @@ Vérifier chaque raccourci **avec le focus dans l'éditeur** et **après un clic
 | ↑ / ↓ | Ligne précédente / suivante | [ ] | [ ] | [ ] |
 | `Ctrl/⌘ + Z` | Annule (identique au bouton Annuler) | [ ] | [ ] | [ ] |
 | `Ctrl/⌘ + Maj + Z` | Rétablit (identique au bouton Rétablir) | [ ] | [ ] | [ ] |
+| `Ctrl/⌘ + Y` | Rétablit aussi | [ ] | [ ] | [ ] |
 | `Ctrl/⌘ + D` | Bascule DEG / RAD (identique au clic sur l'indicateur) | [ ] | [ ] | [ ] |
 | `Ctrl/⌘ + Maj + C` | Copie le résultat de la ligne active (pas la sélection de texte) | [ ] | [ ] | [ ] |
 | `Ctrl/⌘ + Maj + Retour arrière` | Efface le bloc-notes, annulable | [ ] | [ ] | [ ] |
@@ -182,11 +183,22 @@ Vérifier chaque raccourci **avec le focus dans l'éditeur** et **après un clic
 | Copier / coller / tout sélectionner | Fonctionnent dans le bloc-notes | [ ] | [ ] | [ ] |
 | Cohérence | Comparer les raccourcis affichés (barre, infobulles, aide) : identiques entre eux et au comportement réel ; `⌘` sur macOS | [ ] | [ ] | [ ] |
 
+## §8.4 Format d'affichage
+
+| Saisie | Résultat attendu | L | W | M |
+|---|---|---|---|---|
+| `0,1+0,2` | `0,3` (exactement) | [ ] | [ ] | [ ] |
+| `1/3` | `0,333333333333333` (15 chiffres significatifs) | [ ] | [ ] | [ ] |
+| `10^18` | `1 × 10¹⁸` | [ ] | [ ] | [ ] |
+| `1e-10` | `1 × 10⁻¹⁰` (notation scientifique sous 10⁻⁹) | [ ] | [ ] | [ ] |
+| `0-5` | `−5` (vrai signe moins U+2212, pas `-`) | [ ] | [ ] | [ ] |
+| `1234567,89` | `1 234 567,89` (espaces fines insécables U+202F) | [ ] | [ ] | [ ] |
+
 ## §9 Sauvegarde
 
 | Point de la spec | Action | Résultat attendu | L | W | M |
 |---|---|---|---|---|---|
-| Sauvegarde automatique | Taper `2+2`, attendre ~1 s, vérifier le fichier (sans fermer) | `notebook.toml` existe et contient `2+2` | [ ] | [ ] | [ ] |
+| Sauvegarde automatique | Taper `2+2`, attendre moins d'1 s (délai 300 ms), vérifier le fichier (sans fermer) | `notebook.toml` existe et contient `2+2` | [ ] | [ ] | [ ] |
 | Sauvegarde à la fermeture | Taper `3+3`, fermer aussitôt avec la croix | Le fichier contient `3+3` | [ ] | [ ] | [ ] |
 | Restauration | Relancer | `2+2` et `3+3` sont là avec leurs résultats ; exemples absents | [ ] | [ ] | [ ] |
 | Mode DEG/RAD conservé | Passer en RAD, attendre, fermer, relancer | Toujours en RAD | [ ] | [ ] | [ ] |
