@@ -118,6 +118,13 @@ impl App {
     /// n'interrompt rien ; l'état « à sauvegarder » est levé dans tous les
     /// cas (réessai à la prochaine modification, pas en boucle).
     pub fn save_now(&mut self, now: Instant) {
+        // Tant que le premier lancement n'est pas entamé, rien n'est écrit :
+        // les exemples doivent survivre à un simple redimensionnement ou
+        // changement de mode. Le réglage reste « à sauvegarder » et sera
+        // inclus dans la première sauvegarde après une vraie modification.
+        if self.first_launch {
+            return;
+        }
         self.dirty_since = None;
         let Some(path) = &self.save_path else {
             return;
@@ -153,13 +160,9 @@ impl App {
         }
     }
 
-    /// Fermeture : sauvegarde immédiate. Un premier lancement sans la moindre
-    /// modification n'écrit rien (les exemples restent visibles au lancement
-    /// suivant).
+    /// Fermeture : sauvegarde immédiate (sans effet tant que le premier
+    /// lancement n'est pas entamé, voir `save_now`).
     pub fn save_on_close(&mut self, now: Instant) {
-        if self.first_launch && self.dirty_since.is_none() {
-            return;
-        }
         self.save_now(now);
     }
 }
@@ -263,10 +266,41 @@ mod tests {
         app.angle = AngleMode::Rad;
         app.mark_dirty(Instant::now());
         app.save_now(Instant::now());
+        assert!(!t.file().exists());
+        // Une fois entamé, la sauvegarde ne contient que le texte saisi.
+        type_char(&mut app, '1');
+        app.save_now(Instant::now());
         let s = read(&t.file());
-        assert_eq!(s.lines, vec![String::new()]);
+        assert_eq!(s.lines, vec!["1".to_string()]);
         assert_eq!(s.launch_count, 1);
         assert_eq!(s.angle, AngleMode::Rad);
+    }
+
+    #[test]
+    fn untouched_first_launch_resize_tick_close_writes_nothing() {
+        let t = Tmp::new();
+        let mut app = first_launch(Some(t.file()));
+        let _ = app.update(Message::Resized(Size::new(1000.0, 700.0)));
+        let t0 = app.dirty_since.unwrap();
+        app.tick(t0 + Duration::from_millis(400));
+        let _ = app.update(Message::CloseRequested(iced::window::Id::unique()));
+        assert!(!t.file().exists());
+    }
+
+    #[test]
+    fn first_launch_changes_are_saved_with_first_real_edit() {
+        let t = Tmp::new();
+        let mut app = first_launch(Some(t.file()));
+        let _ = app.update(Message::Command(Command::ToggleAngle));
+        let _ = app.update(Message::ToggleKeypad);
+        let _ = app.update(Message::Key(6, 2));
+        let t0 = app.dirty_since.unwrap();
+        app.tick(t0 + Duration::from_millis(400));
+        let s = read(&t.file());
+        assert_eq!(s.angle, AngleMode::Rad);
+        assert!(s.keypad_collapsed);
+        assert_eq!(s.lines, vec![app.content.text()]);
+        assert!(!s.lines[0].is_empty());
     }
 
     #[test]
