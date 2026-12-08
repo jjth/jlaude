@@ -103,7 +103,7 @@ Partir d'un premier lancement (voir Préparation).
 | Suggestions : ↑ / ↓ / clic | Naviguer, cliquer sur une entrée | La sélection suit ; le clic choisit et garde le focus | [ ] | [ ] | [ ] |
 | Suggestions : Échap | Échap avec la liste ouverte | La liste se ferme, la frappe continue normalement | [ ] | [ ] | [ ] |
 | Rappel de syntaxe | Placer le curseur dans `round(3,14; 2)` | Info discrète sous la ligne : `round(x; décimales)` ; visible sans chevaucher la ligne suivante | [ ] | [ ] | [ ] |
-| Messages d'erreur utiles | Taper `sni(2)`, puis `round(3,1 2)` | « Fonction inconnue : sni, vouliez-vous dire sin ? » ; « Séparez les arguments par ; » ; message complet en infobulle au survol | [ ] | [ ] | [ ] |
+| Messages d'erreur utiles | Taper `sni(2)`, puis `round(3,1, 2)` | « Fonction inconnue : sni, vouliez-vous dire sin ? » ; « Séparez les arguments par ; » ; message complet en infobulle au survol | [ ] | [ ] | [ ] |
 | Invite du premier lancement | Premier lancement | Ligne d'invite « Appuyez sur F1 ou ? pour voir toutes les fonctions et raccourcis », en bas, discrète | [ ] | [ ] | [ ] |
 | Invite : disparition | Ouvrir l'aide, utiliser l'application sur quelques lancements | L'invite disparaît | [ ] | [ ] | [ ] |
 | Clic sur un résultat signalé | Survoler un résultat valide | Curseur « main », infobulle « Cliquer pour insérer », bouton « Copier » | [ ] | [ ] | [ ] |

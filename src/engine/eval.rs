@@ -479,6 +479,17 @@ mod tests {
     }
 
     #[test]
+    fn messages_de_la_liste_de_verification() {
+        // docs/verification-manuelle.md, « Messages d'erreur utiles ».
+        assert_eq!(
+            err("sni(2)").to_string(),
+            "Fonction inconnue : sni, vouliez-vous dire sin ?"
+        );
+        assert_eq!(err("round(3,1, 2)").to_string(), "Séparez les arguments par ;");
+        assert_eq!(err("round(3,1 2)").to_string(), "Caractère inattendu : 2");
+    }
+
+    #[test]
     fn nombres_minuscules_rapides() {
         use std::time::{Duration, Instant};
         let t = Instant::now();
