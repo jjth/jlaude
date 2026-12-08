@@ -461,6 +461,14 @@ mod tests {
     }
 
     #[test]
+    fn separateur_decimal_final_incomplet() {
+        assert_eq!(err("1,"), CalcError::Incomplete);
+        assert_eq!(err("2*1."), CalcError::Incomplete);
+        assert_eq!(val("1,5"), n("1.5"));
+        assert_eq!(val("round(3; 2)"), n("3"));
+    }
+
+    #[test]
     fn nombres_minuscules_rapides() {
         use std::time::{Duration, Instant};
         let t = Instant::now();

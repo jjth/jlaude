@@ -94,6 +94,10 @@ fn lex_number(cs: &[char], mut i: usize) -> Result<(Num, usize), CalcError> {
     if mant.is_empty() {
         mant.push('0');
     }
+    // `1,` ou `1.` en fin de ligne : la partie décimale reste à taper.
+    if matches!(cs.get(i), Some(',' | '.')) && skip_spaces(cs, i + 1) == cs.len() {
+        return Err(CalcError::Incomplete);
+    }
     if matches!(cs.get(i), Some(',' | '.')) && cs.get(i + 1).is_some_and(|c| c.is_ascii_digit()) {
         mant.push('.');
         i += 1;
@@ -265,6 +269,18 @@ mod tests {
         assert_eq!(lex("x²"), Err(CalcError::UnexpectedChar('²')));
         assert_eq!(lex("1e99999"), Err(CalcError::TooLarge));
         assert_eq!(lex("1e99999999999"), Err(CalcError::TooLarge));
+    }
+
+    #[test]
+    fn separateur_decimal_en_cours_de_saisie() {
+        assert_eq!(lex("1,"), Err(CalcError::Incomplete));
+        assert_eq!(lex("1."), Err(CalcError::Incomplete));
+        assert_eq!(lex("2*1,"), Err(CalcError::Incomplete));
+        assert_eq!(lex("1 234, "), Err(CalcError::Incomplete));
+        assert_eq!(toks("1,5"), vec![n("1.5")]);
+        assert_eq!(lex("1, 2"), Err(CalcError::CommaSeparator));
+        assert_eq!(lex("1. 2"), Err(CalcError::UnexpectedChar('.')));
+        assert_eq!(lex("round(3,1, 2)"), Err(CalcError::CommaSeparator));
     }
 
     #[test]
