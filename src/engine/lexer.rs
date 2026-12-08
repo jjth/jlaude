@@ -94,10 +94,6 @@ fn lex_number(cs: &[char], mut i: usize) -> Result<(Num, usize), CalcError> {
     if mant.is_empty() {
         mant.push('0');
     }
-    // `1,` ou `1.` en fin de ligne : la partie décimale reste à taper.
-    if matches!(cs.get(i), Some(',' | '.')) && skip_spaces(cs, i + 1) == cs.len() {
-        return Err(CalcError::Incomplete);
-    }
     if matches!(cs.get(i), Some(',' | '.')) && cs.get(i + 1).is_some_and(|c| c.is_ascii_digit()) {
         mant.push('.');
         i += 1;
@@ -193,6 +189,13 @@ pub(crate) fn lex(src: &str) -> Result<Vec<(Tok, usize)>, CalcError> {
                 i += 1;
             }
             out.push((Tok::Ident(s), start));
+        } else if matches!(c, ',' | '.')
+            && i > 0
+            && cs[i - 1].is_ascii_digit()
+            && skip_spaces(&cs, i + 1) == cs.len()
+        {
+            // `1,` ou `1.` en fin de ligne : la partie décimale reste à taper.
+            return Err(CalcError::Incomplete);
         } else if c == ',' {
             return Err(CalcError::CommaSeparator);
         } else {
@@ -281,6 +284,8 @@ mod tests {
         assert_eq!(lex("1, 2"), Err(CalcError::CommaSeparator));
         assert_eq!(lex("1. 2"), Err(CalcError::UnexpectedChar('.')));
         assert_eq!(lex("round(3,1, 2)"), Err(CalcError::CommaSeparator));
+        assert_eq!(lex("3,1,"), Err(CalcError::Incomplete));
+        assert_eq!(lex("x,"), Err(CalcError::CommaSeparator));
     }
 
     #[test]
