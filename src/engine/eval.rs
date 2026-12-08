@@ -461,6 +461,16 @@ mod tests {
     }
 
     #[test]
+    fn nom_suivi_de_egal_lit_la_variable() {
+        let lines = ["tva = 0,2", "tva=", "100 * tva"];
+        let r = evaluate_notebook(&lines, AngleMode::Deg);
+        assert_eq!(r[1].outcome, Outcome::Value(n("0.2")));
+        assert_eq!(r[1].defines, None);
+        assert_eq!(r[2].outcome, Outcome::Value(n("20")));
+        assert_eq!(err("x="), CalcError::UnknownVariable("x".into()));
+    }
+
+    #[test]
     fn separateur_decimal_final_incomplet() {
         assert_eq!(err("1,"), CalcError::Incomplete);
         assert_eq!(err("2*1."), CalcError::Incomplete);

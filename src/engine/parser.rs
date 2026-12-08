@@ -116,9 +116,10 @@ impl Parser {
 
     fn line(&mut self) -> Result<Line, CalcError> {
         // Tout identifiant suivi de `=` est une affectation ; les noms
-        // réservés sont refusés à l'évaluation.
+        // réservés sont refusés à l'évaluation. `nom =` sans rien après
+        // est une lecture (le `=` final est ignoré, comme pour `12*3=`).
         let assign = match (self.peek(), self.peek_at(1)) {
-            (Some(Tok::Ident(n)), Some(Tok::Eq)) => Some(n.clone()),
+            (Some(Tok::Ident(n)), Some(Tok::Eq)) if self.toks.len() > 2 => Some(n.clone()),
             _ => None,
         };
         let line = if let Some(name) = assign {
@@ -383,6 +384,9 @@ mod tests {
     fn lignes() {
         assert_eq!(p("tva = 0,2"), "tva:=0.2");
         assert_eq!(p("12*3="), "(12*3)");
+        // `nom =` seul : lecture de la variable.
+        assert_eq!(p("tva="), "tva");
+        assert_eq!(p("tva = "), "tva");
         assert_eq!(p("round(3,14159; 2)"), "round[3.14159;2]");
         assert_eq!(p("pi"), "pi");
         assert_eq!(p("ans*2"), "(ans*2)");
@@ -394,7 +398,7 @@ mod tests {
         assert_eq!(err("12 *"), CalcError::Incomplete);
         assert_eq!(err(""), CalcError::Incomplete);
         assert_eq!(err("(1+2"), CalcError::Incomplete);
-        assert_eq!(err("tva ="), CalcError::Incomplete);
+        assert_eq!(err("tva = 1 +"), CalcError::Incomplete);
         assert_eq!(
             err("sin 30"),
             CalcError::NeedsParens {
