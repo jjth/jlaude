@@ -4,7 +4,7 @@
 //! s'arrondit à `WORK_PREC` (via `Num::from_raw`) et passe `check_range`.
 
 use std::str::FromStr;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 use dashu_float::{DBig, ops::Abs};
 use dashu_int::{IBig, UBig, ops::BitTest, ops::RemEuclid};
@@ -122,6 +122,41 @@ fn pi_raw() -> &'static DBig {
     })
 }
 
+/// Arc tangente de `1/n` à `p` chiffres (série directe, indépendante de
+/// `MATH_PREC`).
+fn atan_inv(n: i64, p: usize) -> DBig {
+    let x = DBig::ONE.with_precision(p).value() / DBig::from(n);
+    let x2 = &x * &x;
+    let eps = pow10(-(p as isize) - 2);
+    let mut power = x.clone();
+    let mut sum = x;
+    for k in 1i64.. {
+        power = -(&power * &x2);
+        let term = &power / DBig::from(2 * k + 1);
+        if abs_raw(&term) <= eps {
+            break;
+        }
+        sum += term;
+    }
+    sum
+}
+
+/// π à au moins `p` chiffres, pour réduire les très grands angles en
+/// radians. La plus grande précision calculée reste en cache.
+fn pi_at(p: usize) -> DBig {
+    static CACHE: Mutex<Option<DBig>> = Mutex::new(None);
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(c) = cache.as_ref().filter(|c| c.precision() >= p) {
+        return c.clone().with_precision(p).value();
+    }
+    let q = p + 10;
+    let v = (atan_inv(5, q) * DBig::from(16) - atan_inv(239, q) * DBig::from(4))
+        .with_precision(p)
+        .value();
+    *cache = Some(v.clone());
+    v
+}
+
 /// π (arrondi à `WORK_PREC`).
 pub(crate) fn pi() -> Num {
     Num::from_raw(pi_raw().clone())
@@ -174,8 +209,13 @@ fn cos_series(r: &DBig) -> DBig {
     sum_series(int(1), |t, k| -(t * &r2) / int((2 * k - 1) * (2 * k)))
 }
 
+/// Plus grand exposant décimal d'un angle en radians : au-delà, la
+/// réduction demanderait plus de 1000 chiffres de π.
+const RAD_MAX_EXP10: isize = 1000;
+
 /// Réduit l'angle et le convertit en radians, dans [-π, π] (environ).
-fn reduce_angle(x: &Num, mode: AngleMode) -> DBig {
+/// `TooLarge` en radians pour |x| ≥ 1e1000.
+fn reduce_angle(x: &Num, mode: AngleMode) -> Result<DBig, CalcError> {
     match mode {
         AngleMode::Deg => {
             // Réduction exacte modulo 360, puis vers ]-180, 180].
@@ -183,22 +223,25 @@ fn reduce_angle(x: &Num, mode: AngleMode) -> DBig {
             if r > DBig::from(180) {
                 r -= DBig::from(360);
             }
-            m(&r) * pi_raw() / int(180)
+            Ok(m(&r) * pi_raw() / int(180))
         }
         AngleMode::Rad => {
             let x = x.raw();
             if abs_raw(x) <= *pi_raw() {
-                return m(x);
+                return Ok(m(x));
             }
-            // x - k·2π, à une précision suffisante pour représenter k
-            // exactement (pas de boucle : coût borné même pour 1e9999).
-            // Avec π à 60 chiffres, le résultat est imprécis pour |x| énorme.
-            let int_digits = (x.repr().digits() as isize + x.repr().exponent()).max(0) as usize;
-            let p = MATH_PREC + int_digits;
+            // Nombre de chiffres de la partie entière de |x|.
+            let int_digits = x.repr().digits() as isize + x.repr().exponent();
+            if int_digits > RAD_MAX_EXP10 {
+                return Err(CalcError::TooLarge);
+            }
+            // x - k·2π, avec π à MATH_PREC + int_digits chiffres : k·2π
+            // garde MATH_PREC chiffres après la virgule (pas de boucle).
+            let p = MATH_PREC + int_digits.max(0) as usize;
             let xp = x.clone().with_precision(p).value();
-            let two_pi = (pi_raw() * DBig::from(2)).with_precision(p).value();
+            let two_pi = pi_at(p) * DBig::from(2);
             let k = (&xp / &two_pi).round();
-            m(&(xp - k * two_pi))
+            Ok(m(&(xp - k * two_pi)))
         }
     }
 }
@@ -214,17 +257,17 @@ fn snap(x: DBig) -> DBig {
 
 /// Sinus (argument en degrés ou radians selon `mode`).
 pub(crate) fn sin(x: &Num, mode: AngleMode) -> Result<Num, CalcError> {
-    done(snap(sin_series(&reduce_angle(x, mode))))
+    done(snap(sin_series(&reduce_angle(x, mode)?)))
 }
 
 /// Cosinus (argument en degrés ou radians selon `mode`).
 pub(crate) fn cos(x: &Num, mode: AngleMode) -> Result<Num, CalcError> {
-    done(snap(cos_series(&reduce_angle(x, mode))))
+    done(snap(cos_series(&reduce_angle(x, mode)?)))
 }
 
 /// Tangente ; `OutOfDomain` si le cosinus (après arrondi des résidus) est nul.
 pub(crate) fn tan(x: &Num, mode: AngleMode) -> Result<Num, CalcError> {
-    let r = reduce_angle(x, mode);
+    let r = reduce_angle(x, mode)?;
     let c = snap(cos_series(&r));
     if is_zero(&c) {
         return Err(CalcError::OutOfDomain);
@@ -643,9 +686,21 @@ mod tests {
         let t = Instant::now();
         let s = sin(&n("1e30"), RAD).unwrap();
         assert!(s.abs() <= Num::one());
-        assert!(sin(&n("1e9999"), RAD).is_ok());
+        assert!(sin(&n("1e999"), RAD).is_ok());
+        assert_eq!(sin(&n("1e1000"), RAD), Err(CalcError::TooLarge));
+        assert_eq!(cos(&n("-1e9999"), RAD), Err(CalcError::TooLarge));
+        assert_eq!(tan(&n("1e9999"), RAD), Err(CalcError::TooLarge));
         assert!(cos(&n("1e9999"), DEG).is_ok());
         assert!(t.elapsed() < Duration::from_millis(500));
+    }
+
+    #[test]
+    fn huge_rad_argument_is_accurate() {
+        // Valeurs de référence : bc -l (scale=250) et décimal Python à 1300 chiffres.
+        approx(&sin(&n("1e30"), RAD).unwrap(), "-0.090116901912138058030");
+        approx(&sin(&n("1e100"), RAD).unwrap(), "-0.37237612366127668826");
+        approx(&cos(&n("1e100"), RAD).unwrap(), "-0.92808190507465534346");
+        approx(&sin(&n("1e999"), RAD).unwrap(), "0.37589337755222712555");
     }
 
     #[test]
