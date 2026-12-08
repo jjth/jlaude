@@ -1,0 +1,136 @@
+name: Release
+
+# Une étiquette vX.Y.Z construit les trois systèmes et publie une « Release »
+# GitHub avec les archives. Lancé à la main (Actions → Release → Run
+# workflow), il construit seulement : les archives sont dans les artefacts.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  linux:
+    name: Linux x86_64
+    # La plus ancienne image disponible : le binaire exige la glibc de la
+    # machine de compilation (2.35 ici) ou plus récente.
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Rust stable
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - name: Dépendances système
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libxkbcommon-dev libwayland-dev pkg-config
+      - name: Compilation
+        run: cargo build --locked --profile dist
+      - name: Archive
+        run: |
+          version="$(cargo pkgid | sed 's/.*[#@]//')"
+          name="jlaude-${version}-linux-x86_64"
+          mkdir -p "dist/${name}/licences"
+          cp target/dist/jlaude "dist/${name}/"
+          cp assets/fonts/*-OFL.txt assets/icons/LICENSE-lucide.txt "dist/${name}/licences/"
+          tar -C dist -czf "dist/${name}.tar.gz" "${name}"
+          echo "ARCHIVE=dist/${name}.tar.gz" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: linux
+          path: ${{ env.ARCHIVE }}
+          if-no-files-found: error
+
+  windows:
+    name: Windows x86_64
+    runs-on: windows-latest
+    env:
+      # Runtime C intégré : pas besoin d'installer le « Visual C++ Redistributable ».
+      RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Rust stable
+        run: rustup toolchain install stable --profile minimal; rustup default stable
+      - name: Compilation
+        run: cargo build --locked --profile dist
+      - name: Archive
+        shell: pwsh
+        run: |
+          $version = (cargo pkgid) -replace '.*[#@]', ''
+          $name = "jlaude-$version-windows-x86_64"
+          New-Item -ItemType Directory -Force "dist/$name/licences" | Out-Null
+          Copy-Item target/dist/jlaude.exe "dist/$name/Jlaude.exe"
+          Copy-Item assets/fonts/*-OFL.txt, assets/icons/LICENSE-lucide.txt "dist/$name/licences/"
+          Compress-Archive -Path "dist/$name" -DestinationPath "dist/$name.zip"
+          "ARCHIVE=dist/$name.zip" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - uses: actions/upload-artifact@v6
+        with:
+          name: windows
+          path: ${{ env.ARCHIVE }}
+          if-no-files-found: error
+
+  macos:
+    name: macOS universel (Apple Silicon + Intel)
+    runs-on: macos-latest
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Rust stable
+        run: |
+          rustup toolchain install stable --profile minimal --target aarch64-apple-darwin,x86_64-apple-darwin
+          rustup default stable
+      - name: Compilation
+        run: |
+          cargo build --locked --profile dist --target aarch64-apple-darwin
+          cargo build --locked --profile dist --target x86_64-apple-darwin
+      - name: Paquet Jlaude.app
+        run: |
+          version="$(cargo pkgid | sed 's/.*[#@]//')"
+          app="dist/Jlaude.app"
+          mkdir -p "${app}/Contents/MacOS" "${app}/Contents/Resources/licences"
+          lipo -create -output "${app}/Contents/MacOS/jlaude" \
+            target/aarch64-apple-darwin/dist/jlaude \
+            target/x86_64-apple-darwin/dist/jlaude
+          sed "s/@VERSION@/${version}/g" packaging/macos/Info.plist > "${app}/Contents/Info.plist"
+          cp assets/fonts/*-OFL.txt assets/icons/LICENSE-lucide.txt "${app}/Contents/Resources/licences/"
+          # Signature « ad hoc » : sans compte développeur Apple, macOS
+          # demandera une confirmation au premier lancement.
+          codesign --force --deep --sign - "${app}"
+          name="jlaude-${version}-macos-universal"
+          ditto -c -k --keepParent "${app}" "dist/${name}.zip"
+          echo "ARCHIVE=dist/${name}.zip" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: macos
+          path: ${{ env.ARCHIVE }}
+          if-no-files-found: error
+
+  publish:
+    name: Publication
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [linux, windows, macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Sommes de contrôle
+        run: cd dist && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
+      - name: Release GitHub
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: gh release create "$TAG" dist/* --repo "$REPO" --title "Jlaude $TAG" --generate-notes

@@ -10,3 +10,11 @@ directories = "6"
 iced = { version = "0.14", features = ["advanced", "svg", "tokio"] }
 serde = { version = "1", features = ["derive"] }
 toml = "1"
+
+# Profil des binaires distribués : plus lent à compiler, plus petit et plus
+# rapide. `cargo build --profile dist`
+[profile.dist]
+inherits = "release"
+lto = true
+codegen-units = 1
+strip = true
