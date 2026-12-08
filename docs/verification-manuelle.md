@@ -37,7 +37,7 @@ Saisir au départ : `tva = 0,2`, `12 * (3 + 4)`, `ans * (1 + tva)`, `sin(30) + 1
 | Défilement au pavé tactile | Faire défiler au pavé tactile sur l'éditeur, puis sur les résultats | Vitesse comparable dans les deux zones | [ ] | [ ] | [ ] |
 | Curseur toujours visible | En bas de 40 lignes : flèches, Entrée, coller du texte | Le curseur reste dans la zone visible | [ ] | [ ] | [ ] |
 | Sélection par glisser au-delà de la zone | Glisser depuis une ligne vers le bas/haut, hors de la zone visible | Le bloc-notes défile pendant la sélection (autoscroll) | [ ] | [ ] | [ ] |
-| Pavé : 7 rangées de 4 touches | Regarder le pavé | `sin cos tan π` / `√ x² ln log` / `( ) ! ÷` / `7 8 9 ×` / `4 5 6 −` / `1 2 3 +` / `0 , ans =` | [ ] | [ ] | [ ] |
+| Pavé : 8 rangées de 4 touches | Regarder le pavé | `2nde ^ ; ⌫` / `sin cos tan π` / `√ x² ln log` / `( ) ! ÷` / `7 8 9 ×` / `4 5 6 −` / `1 2 3 +` / `0 , ans =` | [ ] | [ ] | [ ] |
 | Opérateurs en accent, fond plein | Regarder `÷ × − + =` | Fond bleu plein | [ ] | [ ] | [ ] |
 | Glyphes des touches | Regarder tous les libellés (dont `³√`, `∜`, exposants, `⌫`, `log₂`, `eˣ`), avec « 2nde » active et non active | Aucun carré « tofu » ; rendu correct dans Inter **et** JetBrains Mono | [ ] | [ ] | [ ] |
 | Touche « 2nde » | Cliquer sur « 2nde » | Les touches affichent leur fonction secondaire (asin, acos, atan, sinh…, e, ^, mod, exp, abs…) | [ ] | [ ] | [ ] |
@@ -127,7 +127,6 @@ Partir d'un premier lancement (voir Préparation).
 | Ligne vide supprimée | Sur une ligne vide, Retour arrière | La ligne disparaît | [ ] | [ ] | [ ] |
 | Clic place le curseur | Cliquer dans une ligne | Curseur à l'endroit du clic | [ ] | [ ] | [ ] |
 | Clic hors ligne | Cliquer sous la dernière ligne (zone vide) | Le focus va en fin de document | [ ] | [ ] | [ ] |
-| Clic sur une cellule de résultat vide ou en erreur | Cliquer sur la cellule de résultat d'une ligne vide / en erreur | Pas d'insertion ; le curseur va en fin de document (comportement accepté) | [ ] | [ ] | [ ] |
 | Sélection à la souris, multi-lignes | Glisser sur 3 lignes | Sélection visible sur plusieurs lignes | [ ] | [ ] | [ ] |
 | Maj + flèches | Maj+↓ puis Maj+→ | Sélection multi-lignes | [ ] | [ ] | [ ] |
 | Double-clic | Double-cliquer sur un mot | Le mot est sélectionné | [ ] | [ ] | [ ] |
