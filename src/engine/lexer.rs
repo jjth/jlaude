@@ -1,7 +1,5 @@
 //! Analyse lexicale des expressions.
 
-#![allow(dead_code)] // consommé par le parseur (tâche suivante)
-
 use super::error::CalcError;
 use super::number::Num;
 
@@ -183,7 +181,10 @@ pub(crate) fn lex(src: &str) -> Result<Vec<(Tok, usize)>, CalcError> {
             i = next;
         } else if c.is_alphabetic() {
             let mut s = String::new();
-            while i < cs.len() && (cs[i].is_alphanumeric() || cs[i] == '_') && cs[i] != 'π' {
+            while i < cs.len()
+                && (cs[i].is_alphabetic() || cs[i].is_ascii_digit() || cs[i] == '_')
+                && cs[i] != 'π'
+            {
                 s.push(cs[i]);
                 i += 1;
             }
@@ -261,6 +262,7 @@ mod tests {
     fn erreurs() {
         assert_eq!(lex("round(3,14, 2)"), Err(CalcError::CommaSeparator));
         assert_eq!(lex("2 # 3"), Err(CalcError::UnexpectedChar('#')));
+        assert_eq!(lex("x²"), Err(CalcError::UnexpectedChar('²')));
         assert_eq!(lex("1e99999"), Err(CalcError::TooLarge));
         assert_eq!(lex("1e99999999999"), Err(CalcError::TooLarge));
     }
