@@ -48,12 +48,12 @@ const fn f12(
 }
 
 pub static FUNCTIONS: &[FunctionInfo] = &[
-    f1("sin", "sinus (degrés)", "sin(x)", "sin(30)"),
-    f1("cos", "cosinus (degrés)", "cos(x)", "cos(60)"),
-    f1("tan", "tangente (degrés)", "tan(x)", "tan(45)"),
-    f1("asin", "arc sinus (degrés)", "asin(x)", "asin(0,5)"),
-    f1("acos", "arc cosinus (degrés)", "acos(x)", "acos(0,5)"),
-    f1("atan", "arc tangente (degrés)", "atan(x)", "atan(1)"),
+    f1("sin", "sinus (DEG/RAD)", "sin(x)", "sin(30)"),
+    f1("cos", "cosinus (DEG/RAD)", "cos(x)", "cos(60)"),
+    f1("tan", "tangente (DEG/RAD)", "tan(x)", "tan(45)"),
+    f1("asin", "arc sinus (DEG/RAD)", "asin(x)", "asin(0,5)"),
+    f1("acos", "arc cosinus (DEG/RAD)", "acos(x)", "acos(0,5)"),
+    f1("atan", "arc tangente (DEG/RAD)", "atan(x)", "atan(1)"),
     f1("sinh", "sinus hyperbolique", "sinh(x)", "sinh(1)"),
     f1("cosh", "cosinus hyperbolique", "cosh(x)", "cosh(1)"),
     f1("tanh", "tangente hyperbolique", "tanh(x)", "tanh(1)"),
@@ -454,6 +454,17 @@ mod tests {
         assert_eq!(function("round").unwrap().arity, Arity::OneOrTwo);
         assert_eq!(function("sqrt").unwrap().syntax, "sqrt(x)");
         assert_eq!(FUNCTIONS.len(), 22);
+    }
+
+    #[test]
+    fn libelles_trigo_neutres() {
+        // Les libellés valent dans les deux modes d'angle.
+        for f in FUNCTIONS {
+            assert!(!f.label.contains("degrés"), "{}", f.name);
+        }
+        for name in ["sin", "cos", "tan", "asin", "acos", "atan"] {
+            assert!(function(name).unwrap().label.ends_with("(DEG/RAD)"));
+        }
     }
 
     #[test]
