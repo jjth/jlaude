@@ -1,10 +1,12 @@
 //! Interface iced : fenêtre, thème et bloc-notes.
 
 pub mod actions;
+pub mod help;
 pub mod history;
 pub mod keypad;
 pub mod notebook;
 pub mod style;
+pub mod suggest;
 
 use std::cell::Cell;
 use std::sync::Arc;
@@ -14,10 +16,10 @@ use iced::keyboard::{self, Modifiers};
 use iced::theme::Mode;
 use iced::widget::operation::{self, AbsoluteOffset};
 use iced::widget::text_editor::{self, Action, Binding, Cursor, Edit, KeyPress, Motion, Position};
-use iced::widget::{column, container, responsive, row};
+use iced::widget::{column, container, responsive, row, text};
 use iced::{Element, Length, Size, Subscription, Task, Theme, system, window};
 
-use crate::catalog::{self, Command, Key, KeyChord, Suggestion};
+use crate::catalog::{self, Command, Key, KeyChord};
 use crate::engine::{AngleMode, LineResult, Outcome, evaluate_notebook};
 use crate::format::format_plain;
 use crate::persist::{self, Loaded, SavedState};
@@ -34,6 +36,8 @@ const WINDOW_PADDING: f32 = 16.0;
 /// Hauteur estimée (marges, en-tête, barre d'actions) à retirer de la fenêtre
 /// pour obtenir la zone visible du bloc-notes ; sert à la taille d'une page.
 const NOTEBOOK_CHROME_HEIGHT: f32 = 150.0;
+/// Hauteur de l'invite d'aide, sous le bloc-notes.
+const HINT_HEIGHT: f32 = 20.0;
 
 /// État de l'application.
 ///
@@ -57,8 +61,12 @@ pub struct App {
     mac: bool,
     /// Ligne dont le résultat est survolé.
     hovered: Option<usize>,
-    /// Suggestions d'autocomplétion en cours (remplies par la tâche 13).
-    suggestions: Vec<Suggestion>,
+    /// Suggestions d'autocomplétion en cours.
+    suggest: suggest::State,
+    /// Panneau d'aide ouvert (il remplace le pavé).
+    help_open: bool,
+    /// État persistant (sa sauvegarde est faite par la tâche 14).
+    saved: SavedState,
     /// Hauteur estimée de la zone visible du bloc-notes, mise à jour par la
     /// vue (pour le défilement par page et la zone cliquable sous la dernière
     /// ligne).
@@ -88,6 +96,12 @@ pub enum Message {
     HoverResult(Option<usize>),
     /// Clic sous la dernière ligne : focus et curseur en fin de document.
     FocusEnd,
+    /// Déplace la sélection de la liste de suggestions.
+    SuggestionMove(i32),
+    /// Choisit une suggestion (clic).
+    PickSuggestion(usize),
+    /// Clic sur un exemple de l'aide : insère le texte au curseur.
+    HelpInsert(String),
     /// Battement périodique (sauvegarde automatique, tâche 14).
     Tick,
 }
@@ -176,7 +190,7 @@ fn shortcut_message(event: &iced::Event, status: iced::event::Status) -> Option<
 /// comportement par défaut de l'éditeur (Ctrl+Maj+C copie le résultat, non la
 /// sélection). Tab et Échap ne valent que s'il y a des suggestions.
 fn key_binding(app: &App) -> impl Fn(KeyPress) -> Option<Binding<Message>> + use<> {
-    let has_suggestions = !app.suggestions.is_empty();
+    let has_suggestions = app.suggest.is_open();
     let page = notebook::page_lines(app.viewport_height.get());
     move |press: KeyPress| {
         if !matches!(press.status, text_editor::Status::Focused { .. }) {
@@ -193,6 +207,23 @@ fn key_binding(app: &App) -> impl Fn(KeyPress) -> Option<Binding<Message>> + use
             && (has_suggestions || !matches!(cmd, Command::AcceptSuggestion | Command::Dismiss))
         {
             return Some(Binding::Custom(Message::Command(cmd)));
+        }
+        // Liste ouverte : Entrée accepte, ↑ et ↓ changent la sélection. Fermée,
+        // ces touches gardent le comportement de l'éditeur.
+        if has_suggestions && press.modifiers.is_empty() {
+            use keyboard::key::Named;
+            match press.key {
+                keyboard::Key::Named(Named::Enter) => {
+                    return Some(Binding::Custom(Message::Command(Command::AcceptSuggestion)));
+                }
+                keyboard::Key::Named(Named::ArrowUp) => {
+                    return Some(Binding::Custom(Message::SuggestionMove(-1)));
+                }
+                keyboard::Key::Named(Named::ArrowDown) => {
+                    return Some(Binding::Custom(Message::SuggestionMove(1)));
+                }
+                _ => {}
+            }
         }
         // Échap ne fait pas perdre le focus à l'éditeur ; sans suggestion il
         // ne fait rien.
@@ -238,7 +269,9 @@ impl App {
             dirty_since: None,
             mac: cfg!(target_os = "macos"),
             hovered: None,
-            suggestions: Vec::new(),
+            suggest: suggest::State::default(),
+            help_open: false,
+            saved: saved.clone(),
             viewport_height: Cell::new(0.0),
         };
         app.reevaluate();
@@ -268,10 +301,17 @@ impl App {
                 )
             }
             Message::Edit(action) => {
+                let refresh = suggest::refreshes(&action, self.suggest.is_open());
                 self.apply_edit(action);
-                notebook::reveal_line(self.cursor_line())
+                if refresh {
+                    self.refresh_suggestions();
+                } else {
+                    self.suggest.clear();
+                }
+                notebook::reveal_line(self.cursor_line() + suggest::overlay_rows(self))
             }
             Message::InsertText(text) => {
+                self.suggest.clear();
                 self.apply_edit(Action::Edit(Edit::Paste(Arc::new(text))));
                 Task::batch([
                     operation::focus(notebook::EDITOR),
@@ -310,6 +350,15 @@ impl App {
                     notebook::reveal_line(self.cursor_line()),
                 ])
             }
+            Message::SuggestionMove(delta) => {
+                self.suggest.step(delta);
+                Task::none()
+            }
+            Message::PickSuggestion(index) => {
+                self.suggest.selected = index;
+                self.run_command(Command::AcceptSuggestion)
+            }
+            Message::HelpInsert(text) => self.update(Message::InsertText(text)),
             Message::Tick => Task::none(),
         }
     }
@@ -317,6 +366,22 @@ impl App {
     /// Exécute une commande (bouton ou raccourci), puis rend le focus à l'éditeur.
     fn run_command(&mut self, cmd: Command) -> Task<Message> {
         let mut tasks = vec![operation::focus(notebook::EDITOR)];
+        match cmd {
+            Command::AcceptSuggestion => self.accept_suggestion(),
+            Command::Dismiss => {
+                // Échap ferme d'abord la liste, puis l'aide.
+                if self.suggest.is_open() {
+                    self.suggest.clear();
+                } else {
+                    self.help_open = false;
+                }
+            }
+            Command::ToggleHelp => {
+                self.help_open = !self.help_open;
+                self.saved.help_opened = true;
+            }
+            _ => self.suggest.clear(),
+        }
         match cmd {
             Command::Undo => {
                 let current = self.snapshot();
@@ -348,7 +413,6 @@ impl App {
                 self.apply_edit(Action::SelectAll);
                 self.apply_edit(Action::Edit(Edit::Backspace));
             }
-            // Aide : tâche 13. Suggestions : tâche 13.
             Command::ToggleHelp | Command::AcceptSuggestion | Command::Dismiss => {}
         }
         tasks.push(notebook::reveal_line(self.cursor_line()));
@@ -400,22 +464,40 @@ impl App {
     fn view(&self) -> Element<'_, Message> {
         responsive(move |size| {
             let narrow = size.width < NARROW_BREAKPOINT;
-            let pad = keypad::view(self, narrow);
+            let pad = if self.help_open {
+                help::view(self, narrow)
+            } else {
+                keypad::view(self, narrow)
+            };
+            let pad_height = if self.help_open {
+                help::NARROW_HEIGHT
+            } else {
+                keypad::height(self, true)
+            };
             let inner = size.width - 2.0 * WINDOW_PADDING;
             let (notebook_width, notebook_height) = if narrow {
-                (inner, size.height - keypad::height(self, true) - 12.0)
+                (inner, size.height - pad_height - 12.0)
             } else {
                 (inner - keypad::WIDTH - 12.0, size.height)
             };
-            self.viewport_height
-                .set(notebook_height - NOTEBOOK_CHROME_HEIGHT);
-            let left = column![
+            let hint = help::hint_visible(&self.saved);
+            self.viewport_height.set(
+                notebook_height - NOTEBOOK_CHROME_HEIGHT - if hint { HINT_HEIGHT } else { 0.0 },
+            );
+            let mut left = column![
                 actions::header(self),
                 actions::bar(self, notebook_width),
                 notebook::pane(self)
             ]
             .spacing(8)
             .width(Length::Fill);
+            if hint {
+                left = left.push(text(help::HINT).font(UI_FONT).size(12.0).style(
+                    |theme: &Theme| text::Style {
+                        color: Some(style::colors_of(theme).muted),
+                    },
+                ));
+            }
             let body: Element<'_, Message> = if narrow {
                 column![left, pad].spacing(12).into()
             } else {
@@ -885,5 +967,174 @@ mod tests {
         let _ = app.update(Message::HoverResult(Some(0)));
         type_text(&mut app, "1");
         assert_eq!(app.hovered, Some(0));
+    }
+
+    fn type_str(app: &mut App, text: &str) {
+        for c in text.chars() {
+            let _ = app.update(Message::Edit(Action::Edit(Edit::Insert(c))));
+        }
+    }
+
+    fn labels(app: &App) -> Vec<String> {
+        app.suggest.items.iter().map(|s| s.label.clone()).collect()
+    }
+
+    #[test]
+    fn typing_letters_opens_suggestions_with_sin_first() {
+        let mut app = app_with(&[""]);
+        type_str(&mut app, "s");
+        assert!(!app.suggest.items.is_empty());
+        type_str(&mut app, "i");
+        let l = labels(&app);
+        assert_eq!(l[0], "sin(x)");
+        assert!(l.contains(&"sinh(x)".to_string()));
+    }
+
+    #[test]
+    fn tab_replaces_partial_word() {
+        let mut app = app_with(&["1+"]);
+        type_str(&mut app, "si");
+        let _ = app.update(Message::Command(Command::AcceptSuggestion));
+        assert_eq!(app.content.text(), "1+sin(");
+        assert!(app.suggest.items.is_empty());
+        // Un seul pas d'annulation pour l'acceptation.
+        let _ = app.update(Message::Command(Command::Undo));
+        assert_eq!(app.content.text(), "1+si");
+    }
+
+    #[test]
+    fn selection_moves_and_pick_chooses() {
+        let mut app = app_with(&[""]);
+        type_str(&mut app, "si");
+        let _ = app.update(Message::SuggestionMove(1));
+        assert_eq!(app.suggest.selected, 1);
+        let _ = app.update(Message::SuggestionMove(-1));
+        let _ = app.update(Message::SuggestionMove(-1));
+        assert_eq!(app.suggest.selected, app.suggest.items.len() - 1);
+        let _ = app.update(Message::PickSuggestion(1));
+        assert_eq!(app.content.text(), "sinh(");
+    }
+
+    #[test]
+    fn escape_closes_suggestions_but_not_text() {
+        let mut app = app_with(&[""]);
+        type_str(&mut app, "si");
+        let _ = app.update(Message::Command(Command::Dismiss));
+        assert!(app.suggest.items.is_empty());
+        assert_eq!(app.content.text(), "si");
+    }
+
+    #[test]
+    fn cursor_move_or_non_letter_closes_suggestions() {
+        let mut app = app_with(&[""]);
+        type_str(&mut app, "si");
+        let _ = app.update(Message::Edit(Action::Move(Motion::Left)));
+        assert!(app.suggest.items.is_empty());
+        type_str(&mut app, " s");
+        assert!(!app.suggest.items.is_empty());
+        type_str(&mut app, "+");
+        assert!(app.suggest.items.is_empty());
+    }
+
+    #[test]
+    fn accept_and_dismiss_without_suggestions_are_noops() {
+        let mut app = app_with(&["1+1"]);
+        let _ = app.update(Message::Command(Command::AcceptSuggestion));
+        let _ = app.update(Message::Command(Command::Dismiss));
+        assert_eq!(app.content.text(), "1+1");
+        assert!(!app.history.can_undo());
+    }
+
+    #[test]
+    fn variables_are_suggested() {
+        let mut app = app_with(&["tva = 0,2", ""]);
+        app.apply_edit(Action::Move(Motion::DocumentEnd));
+        type_str(&mut app, "tv");
+        assert_eq!(labels(&app), vec!["tva".to_string()]);
+    }
+
+    #[test]
+    fn help_toggles_and_sets_opened_flag() {
+        let mut app = app_with(&[""]);
+        assert!(!app.help_open);
+        assert!(help::hint_visible(&app.saved));
+        let _ = app.update(Message::Command(Command::ToggleHelp));
+        assert!(app.help_open);
+        assert!(app.saved.help_opened);
+        assert!(!help::hint_visible(&app.saved));
+        let _ = app.update(Message::Command(Command::ToggleHelp));
+        assert!(!app.help_open);
+        assert!(app.saved.help_opened);
+    }
+
+    #[test]
+    fn escape_closes_help() {
+        let mut app = app_with(&[""]);
+        let _ = app.update(Message::Command(Command::ToggleHelp));
+        let _ = app.update(Message::Command(Command::Dismiss));
+        assert!(!app.help_open);
+    }
+
+    #[test]
+    fn help_insert_inserts_at_cursor() {
+        let mut app = app_with(&["1+"]);
+        let _ = app.update(Message::HelpInsert("sin(30)".to_string()));
+        assert_eq!(app.content.text(), "1+sin(30)");
+    }
+
+    #[test]
+    fn enter_with_closed_list_still_splits_line() {
+        let mut app = app_with(&["12+3"]);
+        app.apply_edit(Action::Move(Motion::DocumentStart));
+        app.apply_edit(Action::Move(Motion::Right));
+        let _ = app.update(Message::Edit(Action::Edit(Edit::Enter)));
+        assert_eq!(app.content.text(), "1\n2+3");
+    }
+
+    #[test]
+    fn key_binding_routes_keys_only_while_list_is_open() {
+        let mut app = app_with(&[""]);
+        let enter = || {
+            press(
+                keyboard::Key::Named(Named::Enter),
+                Physical::Code(Code::Enter),
+                Modifiers::empty(),
+                None,
+            )
+        };
+        let down = || {
+            press(
+                keyboard::Key::Named(Named::ArrowDown),
+                Physical::Code(Code::ArrowDown),
+                Modifiers::empty(),
+                None,
+            )
+        };
+        assert!(!matches!(
+            key_binding(&app)(enter()),
+            Some(Binding::Custom(_))
+        ));
+        assert!(!matches!(
+            key_binding(&app)(down()),
+            Some(Binding::Custom(_))
+        ));
+        type_str(&mut app, "si");
+        assert!(matches!(
+            key_binding(&app)(enter()),
+            Some(Binding::Custom(Message::Command(Command::AcceptSuggestion)))
+        ));
+        assert!(matches!(
+            key_binding(&app)(down()),
+            Some(Binding::Custom(Message::SuggestionMove(1)))
+        ));
+    }
+
+    #[test]
+    fn syntax_hint_inside_function_call() {
+        let mut app = app_with(&[""]);
+        type_str(&mut app, "round(3,1; ");
+        assert_eq!(app.syntax_hint(), Some("round(x; décimales)"));
+        type_str(&mut app, "2)");
+        assert_eq!(app.syntax_hint(), None);
     }
 }

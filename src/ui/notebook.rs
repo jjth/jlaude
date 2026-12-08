@@ -176,7 +176,12 @@ pub fn pane(app: &App) -> Element<'_, Message> {
     .width(Length::Shrink)
     .align_x(Horizontal::Right);
 
-    let lines = stack![backdrop, row![editor, results].width(Length::Fill)].width(Length::Fill);
+    // Surcouche de suggestions / rappel de syntaxe : dans le contenu défilant,
+    // elle suit donc le défilement.
+    let mut lines = stack![backdrop, row![editor, results].width(Length::Fill)].width(Length::Fill);
+    if let Some(overlay) = super::suggest::overlay(app) {
+        lines = lines.push(overlay);
+    }
 
     let card = container(
         scrollable(lines)
