@@ -155,7 +155,7 @@ Partir d'un premier lancement (voir Préparation).
 | Variable inconnue | `x+1` sans définition | « Variable inconnue : x » | [ ] | [ ] | [ ] |
 | Redéfinition | `a=1`, `a`, `a=2`, `a` | `1`, `1`, `2`, `2` | [ ] | [ ] | [ ] |
 | Clic sur un résultat | Cliquer sur le résultat `84` | `84` est inséré à la position du curseur dans la ligne active ; le focus reste dans l'éditeur | [ ] | [ ] | [ ] |
-| Précision affichée | Cliquer sur le résultat `1 234 567,89` (espaces fines insécables U+202F) | Insère la valeur telle qu'affichée (avec la précision affichée) | [ ] | [ ] | [ ] |
+| Précision affichée | Cliquer sur le résultat `1 234 567,89` (espaces fines insécables U+202F) | Insère `1234567,89` en forme brute, sans séparateur de milliers, même valeur, jusqu'à 15 chiffres significatifs | [ ] | [ ] | [ ] |
 | Survol : bouton « Copier » | Survoler un résultat | Bouton « Copier » visible, curseur « main », infobulle « Cliquer pour insérer » | [ ] | [ ] | [ ] |
 | Copier, puis coller | Cliquer sur « Copier » sur `84`, coller ailleurs | `84` | [ ] | [ ] | [ ] |
 | Copie sans séparateur de milliers | Copier le résultat `1 234 567,89` (espaces fines insécables U+202F) | Collé : `1234567,89` (format brut : sans séparateur de milliers, virgule décimale, signe `-` ASCII) | [ ] | [ ] | [ ] |
