@@ -21,46 +21,38 @@ fn show_rad(src: &str) -> String {
 }
 
 #[test]
-#[ignore = "needs format_display (task 7)"]
 fn precision() {
     assert_eq!(show("0,1 + 0,2"), "0,3");
 }
 #[test]
-#[ignore = "needs format_display (task 7)"]
 fn priorities() {
     assert_eq!(show("2^3^2"), "512");
     assert_eq!(show("-2^2"), "−4");
 }
 #[test]
-#[ignore = "needs format_display (task 7)"]
 fn implicit() {
     assert_eq!(show("2(3+4)"), "14");
 }
 #[test]
-#[ignore = "needs format_display (task 7)"]
 fn percent_and_mod() {
     assert_eq!(show("50%"), "0,5");
     assert_eq!(show("-7 mod 3"), "2");
 }
 #[test]
-#[ignore = "needs format_display (task 7)"]
 fn trailing_equals() {
     assert_eq!(show("12*3="), "36");
 }
 #[test]
-#[ignore = "needs format_display (task 7)"]
 fn cancellation() {
     assert_eq!(show("1/3*3 - 1"), "0");
     assert_eq!(show("0,1*3 - 0,3"), "0");
 }
 #[test]
-#[ignore = "needs format_display (task 7)"]
 fn deg_rad() {
     assert_eq!(show("sin(30) + 1"), "1,5");
     assert_eq!(show_rad("sin(pi)"), "0");
 }
 #[test]
-#[ignore = "needs format_display (task 7)"]
 fn ans_and_vars() {
     assert_eq!(
         run(
@@ -130,4 +122,38 @@ fn too_complex() {
         show(&format!("{}1", "-".repeat(100_000))),
         "ERR Expression trop complexe"
     );
+}
+
+#[test]
+fn display_rules() {
+    assert_eq!(show("1234567,89"), "1\u{202f}234\u{202f}567,89");
+    assert_eq!(show("1/3"), "0,333333333333333");
+    assert_eq!(show("2/3"), "0,666666666666667");
+    assert_eq!(show("1e15"), "1 × 10¹⁵");
+    assert_eq!(show("123456789012345678"), "1,23456789012346 × 10¹⁷");
+    assert_eq!(show("1e-9"), "0,000000001");
+    assert_eq!(show("1,5e-10"), "1,5 × 10⁻¹⁰");
+    assert_eq!(show("-42,5"), "−42,5");
+    assert_eq!(show("999999999999999,5"), "1 × 10¹⁵");
+    assert_eq!(show("0,99999999999999999"), "1");
+    assert_eq!(show("0 * -1"), "0");
+}
+
+#[test]
+fn reinsert_roundtrip() {
+    for src in [
+        "1234567,89",
+        "1/3",
+        "-42,5",
+        "1,5e-10",
+        "123456789012345678",
+        "2^70",
+    ] {
+        let n = match &evaluate_notebook(&[src], AngleMode::Deg)[0].outcome {
+            Outcome::Value(n) => n.clone(),
+            o => panic!("{o:?}"),
+        };
+        assert_eq!(show(&jlaude::format::format_plain(&n)), format_display(&n));
+        assert_eq!(show(&format_display(&n)), format_display(&n)); // recoller l'affichage
+    }
 }
