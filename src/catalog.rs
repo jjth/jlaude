@@ -344,11 +344,14 @@ fn same_key(a: Key, b: Key) -> bool {
 
 /// Commande associée à `chord`, si elle existe.
 pub fn command_for(chord: &KeyChord) -> Option<Command> {
+    // Un caractère non alphabétique sans Ctrl/⌘ (ex. `?`, qui demande Maj sur
+    // AZERTY) ne dépend pas de l'état de Maj.
+    let ignore_shift = !chord.command && matches!(chord.key, Key::Char(c) if !c.is_alphabetic());
     SHORTCUTS
         .iter()
         .find(|s| {
             s.chord.command == chord.command
-                && s.chord.shift == chord.shift
+                && (ignore_shift || s.chord.shift == chord.shift)
                 && same_key(s.chord.key, chord.key)
         })
         .map(|s| s.command)
@@ -508,6 +511,11 @@ mod tests {
         };
         assert_eq!(command_for(&help2), Some(Command::ToggleHelp));
         assert_eq!(chord_text(&help2, false), "?");
+        let help_shift = KeyChord {
+            shift: true,
+            ..help2
+        };
+        assert_eq!(command_for(&help_shift), Some(Command::ToggleHelp));
     }
 
     #[test]
