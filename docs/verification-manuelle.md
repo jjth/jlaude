@@ -42,7 +42,7 @@ Saisir au départ : `tva = 0,2`, `12 * (3 + 4)`, `ans * (1 + tva)`, `sin(30) + 1
 | Glyphes des touches | Regarder tous les libellés (dont `³√`, `∜`, exposants, `⌫`, `log₂`, `eˣ`), avec « 2nde » active et non active | Aucun carré « tofu » ; rendu correct dans Inter **et** JetBrains Mono | [ ] | [ ] | [ ] |
 | Touche « 2nde » | Cliquer sur « 2nde » | Les touches affichent leur fonction secondaire (asin, acos, atan, sinh…, e, ^, mod, exp, abs…) | [ ] | [ ] | [ ] |
 | Fonction secondaire écrite en petit | Regarder le dessus des touches, « 2nde » inactive | La fonction secondaire est écrite en petit en permanence | [ ] | [ ] | [ ] |
-| Barre d'actions | Regarder le haut du bloc-notes | Boutons Annuler, Rétablir, Copier, DEG/RAD, Effacer, Aide (`?`), chacun avec icône **et** libellé ; icônes lisibles en thème sombre | [ ] | [ ] | [ ] |
+| Barre d'actions | Fenêtre à la taille par défaut (900 px), regarder le haut du bloc-notes | Boutons Annuler, Rétablir, Copier, DEG/RAD, Effacer, Aide, chacun avec icône **et** libellé, sur une seule ligne ; raccourci en infobulle ; icônes lisibles en thème sombre | [ ] | [ ] | [ ] |
 | Pas de saut de focus | Cliquer sur chaque touche du pavé | Le focus revient à l'éditeur après chaque clic | [ ] | [ ] | [ ] |
 
 ## §6.2 Fenêtre adaptative
@@ -51,7 +51,7 @@ Saisir au départ : `tva = 0,2`, `12 * (3 + 4)`, `ans * (1 + tva)`, `sin(30) + 1
 |---|---|---|---|---|---|
 | Fenêtre large : côte à côte | Fenêtre large (> 640 px) | Bloc-notes à gauche, pavé à droite | [ ] | [ ] | [ ] |
 | Fenêtre étroite : pavé dessous | Réduire sous 640 px de large | Le pavé passe sous le bloc-notes, reste utilisable | [ ] | [ ] | [ ] |
-| Barre d'actions compacte | Réduire vers 760 px de large | Les boutons passent en version compacte (raccourcis en infobulle) sans débordement | [ ] | [ ] | [ ] |
+| Barre d'actions : trois présentations | Élargir au-delà d'environ 1020 px ; revenir à 900 px ; réduire la fenêtre large vers 700 px ; passer en étroit (< 640 px) puis réduire vers 360 px | Large : icône, libellé et raccourci sous le libellé. 900 px : icône et libellé, raccourci en infobulle. Bloc-notes de moins de 420 px (fenêtre large sous ~750 px, ou étroite sous ~450 px) : icônes seules, libellé et raccourci en infobulle. Entre les deux, les boutons peuvent passer sur deux lignes. Jamais de débordement ni de bouton coupé | [ ] | [ ] | [ ] |
 | Repli du pavé | Cliquer sur le bouton de repli (en large puis en étroit) | Le pavé se replie / se déplie | [ ] | [ ] | [ ] |
 | État replié mémorisé | Replier, attendre, fermer, relancer | Le pavé est toujours replié | [ ] | [ ] | [ ] |
 | Taille minimale | Tenter de réduire sous 360 × 480 px | Impossible ; avec le pavé ouvert, l'ensemble reste utilisable | [ ] | [ ] | [ ] |

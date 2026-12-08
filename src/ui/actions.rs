@@ -12,13 +12,24 @@ use crate::engine::AngleMode;
 use super::style::{self, MONO_SEMIBOLD, UI_FONT, colors_of};
 use super::{App, Message};
 
-/// Largeur de la barre sous laquelle les boutons n'affichent plus que
-/// l'icône (libellé et raccourci passent en infobulle).
-pub const COMPACT_BELOW: f32 = 760.0;
+/// Largeur à partir de laquelle chaque bouton affiche icône, libellé et
+/// raccourci. Mesure (Inter, raccourcis Linux/Windows, le plus long étant
+/// « Ctrl+Maj+Retour arrière ») : 624 px ; marge comprise.
+pub const FULL_FROM: f32 = 680.0;
+/// Largeur sous laquelle les boutons n'affichent plus que l'icône. Entre
+/// les deux, icône et libellé (la rangée passe sur deux lignes au besoin ;
+/// une seule ligne dès 536 px, mesuré).
+pub const ICONS_BELOW: f32 = 420.0;
 /// Délai d'apparition des infobulles (moins de 500 ms, §6.5).
 const TOOLTIP_DELAY: Duration = Duration::from_millis(250);
 /// Côté des icônes.
 const ICON_SIZE: f32 = 16.0;
+/// Marge horizontale intérieure d'un bouton.
+const BUTTON_PAD_X: f32 = 8.0;
+/// Écart entre l'icône et le libellé.
+const BUTTON_GAP: f32 = 8.0;
+/// Écart entre deux boutons.
+const BAR_SPACING: f32 = 6.0;
 
 const UNDO: &[u8] = include_bytes!("../../assets/icons/undo.svg");
 const REDO: &[u8] = include_bytes!("../../assets/icons/redo.svg");
@@ -37,7 +48,37 @@ const BUTTONS: [Command; 6] = [
     Command::ToggleHelp,
 ];
 
-/// Libellé court d'une commande.
+/// Présentation des boutons de la barre selon la place disponible.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tier {
+    /// Icône, libellé et raccourci.
+    Full,
+    /// Icône et libellé ; le raccourci est dans l'infobulle.
+    Middle,
+    /// Icône seule ; libellé et raccourci dans l'infobulle.
+    IconOnly,
+}
+
+/// Présentation de la barre pour un bloc-notes de `width` pixels.
+pub fn tier(width: f32) -> Tier {
+    if width >= FULL_FROM {
+        Tier::Full
+    } else if width >= ICONS_BELOW {
+        Tier::Middle
+    } else {
+        Tier::IconOnly
+    }
+}
+
+/// Libellé court affiché sur le bouton.
+pub fn short_label(cmd: Command) -> &'static str {
+    match cmd {
+        Command::CopyResult => "Copier",
+        _ => label(cmd),
+    }
+}
+
+/// Libellé complet d'une commande (infobulle).
 pub fn label(cmd: Command) -> &'static str {
     match cmd {
         Command::Undo => "Annuler",
@@ -68,11 +109,6 @@ pub fn angle_text(angle: AngleMode) -> &'static str {
         AngleMode::Deg => "DEG",
         AngleMode::Rad => "RAD",
     }
-}
-
-/// Vrai si la barre est trop étroite pour libellé et raccourci.
-pub fn is_compact(width: f32) -> bool {
-    width < COMPACT_BELOW
 }
 
 /// Le bouton de `cmd` est-il utilisable ?
@@ -128,30 +164,33 @@ fn angle_label(current: AngleMode) -> Element<'static, Message> {
     .into()
 }
 
-fn action_button(app: &App, cmd: Command, compact: bool) -> Element<'_, Message> {
+fn action_button(app: &App, cmd: Command, tier: Tier) -> Element<'_, Message> {
     let on = enabled(app, cmd);
     let shortcut = shortcut_text(cmd, app.mac);
     let name: Element<'_, Message> = if cmd == Command::ToggleAngle {
         angle_label(app.angle)
     } else {
-        text(label(cmd)).font(UI_FONT).size(13.0).into()
+        text(short_label(cmd)).font(UI_FONT).size(13.0).into()
     };
-    let face: Element<'_, Message> = if compact {
-        icon(cmd, on)
-    } else {
-        row![
+    let face: Element<'_, Message> = match tier {
+        Tier::IconOnly => icon(cmd, on),
+        Tier::Middle => row![icon(cmd, on), name]
+            .spacing(BUTTON_GAP)
+            .align_y(Vertical::Center)
+            .into(),
+        Tier::Full => row![
             icon(cmd, on),
             column![
                 name,
                 text(shortcut.clone()).font(UI_FONT).size(10.0).style(muted)
             ]
         ]
-        .spacing(8)
+        .spacing(BUTTON_GAP)
         .align_y(Vertical::Center)
-        .into()
+        .into(),
     };
     let mut btn = button(face)
-        .padding([4, 10])
+        .padding([4.0, BUTTON_PAD_X])
         .style(move |theme: &Theme, status| action_style(theme, status, on));
     if on {
         btn = btn.on_press(Message::Command(cmd));
@@ -181,11 +220,16 @@ fn tip_over<'a>(content: impl Into<Element<'a, Message>>, tip: String) -> Elemen
 
 /// Barre d'actions, pour un bloc-notes de `width` pixels de large.
 pub fn bar(app: &App, width: f32) -> Element<'_, Message> {
-    let compact = is_compact(width);
-    Row::with_children(BUTTONS.iter().map(|&cmd| action_button(app, cmd, compact)))
-        .spacing(6)
-        .align_y(Vertical::Center)
-        .into()
+    let tier = tier(width);
+    let buttons = Row::with_children(BUTTONS.iter().map(|&cmd| action_button(app, cmd, tier)))
+        .spacing(BAR_SPACING)
+        .align_y(Vertical::Center);
+    if tier == Tier::Middle {
+        // Entre 420 et 536 px, la rangée passe sur deux lignes.
+        buttons.wrap().vertical_spacing(BAR_SPACING).into()
+    } else {
+        buttons.into()
+    }
 }
 
 /// En-tête : nom de l'application et indicateur DEG/RAD cliquable.
@@ -235,10 +279,61 @@ fn action_style(theme: &Theme, status: button::Status, enabled: bool) -> button:
 mod tests {
     use super::*;
 
+    /// Largeurs mesurées dans Inter-Regular (avances de la table `hmtx`),
+    /// en pixels : libellé à 13 px, raccourci Linux/Windows à 10 px. Pour
+    /// DEG/RAD : DEG en JetBrains Mono SemiBold, « / » et RAD en Inter, et
+    /// deux écarts de 2 px.
+    const MEASURED: [(Command, f32, f32); 6] = [
+        (Command::Undo, 47.6, 29.7),
+        (Command::Redo, 46.6, 53.4),
+        (Command::CopyResult, 40.9, 54.4),
+        (Command::ToggleAngle, 59.0, 30.6),
+        (Command::ClearNotebook, 44.6, 112.1),
+        (Command::ToggleHelp, 27.7, 10.0),
+    ];
+
+    /// Largeur de la barre (sur une ligne) pour une présentation.
+    fn bar_width(tier: Tier) -> f32 {
+        let chrome = 2.0 * BUTTON_PAD_X + ICON_SIZE;
+        let buttons: f32 = MEASURED
+            .iter()
+            .map(|&(_, name, shortcut)| match tier {
+                Tier::IconOnly => chrome,
+                Tier::Middle => chrome + BUTTON_GAP + name,
+                Tier::Full => chrome + BUTTON_GAP + name.max(shortcut),
+            })
+            .sum();
+        buttons + BAR_SPACING * (BUTTONS.len() - 1) as f32
+    }
+
+    /// Largeur du bloc-notes pour une fenêtre large de `window` pixels.
+    fn notebook_width(window: f32) -> f32 {
+        window - 2.0 * 16.0 - super::super::keypad::WIDTH - 12.0
+    }
+
     #[test]
-    fn compact_below_threshold() {
-        assert!(is_compact(COMPACT_BELOW - 1.0));
-        assert!(!is_compact(COMPACT_BELOW));
+    fn measured_labels_match_short_labels() {
+        for (cmd, _, _) in MEASURED {
+            assert!(BUTTONS.contains(&cmd));
+        }
+        assert_eq!(short_label(Command::CopyResult), "Copier");
+        assert_eq!(label(Command::CopyResult), "Copier le résultat");
+    }
+
+    #[test]
+    fn tiers_by_width() {
+        assert_eq!(tier(FULL_FROM), Tier::Full);
+        assert_eq!(tier(FULL_FROM - 1.0), Tier::Middle);
+        assert_eq!(tier(ICONS_BELOW), Tier::Middle);
+        assert_eq!(tier(ICONS_BELOW - 1.0), Tier::IconOnly);
+        // Fenêtre par défaut (900 px) : libellés visibles, sur une ligne.
+        let default = notebook_width(900.0);
+        assert_eq!(default, 564.0);
+        assert_ne!(tier(default), Tier::IconOnly);
+        assert!(bar_width(Tier::Middle) <= default, "{}", bar_width(Tier::Middle));
+        // Chaque seuil laisse la place mesurée.
+        assert!(bar_width(Tier::Full) <= FULL_FROM, "{}", bar_width(Tier::Full));
+        assert!(bar_width(Tier::IconOnly) <= 360.0 - 32.0);
     }
 
     #[test]
