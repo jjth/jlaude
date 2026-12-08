@@ -101,7 +101,7 @@ pub static KEYS: [[KeyDef; 4]; 8] = [
             "√",
             "sqrt(",
             "racine carrée",
-            "∛",
+            "³√",
             "cbrt(",
             "racine cubique",
         ),
@@ -535,6 +535,29 @@ mod tests {
             "reste — insère mod — ou tapez mod"
         );
         assert_eq!(tooltip_text(KeyAction::Backspace, "Effacer"), "Effacer");
+    }
+
+    #[test]
+    fn labels_use_only_characters_covered_by_inter() {
+        // Hors ASCII, seuls ces caractères figurent dans Inter-Regular et
+        // Inter-SemiBold (vérifié avec `fc-query`) ; ∛ et ∜ n'y sont pas.
+        const ALLOWED: &str = "⌫²³₂ˣ√π÷×−";
+        let mut labels = Vec::new();
+        for key in KEYS.iter().flatten() {
+            labels.push(key.label);
+            if let Some((l, _, _)) = key.second {
+                labels.push(l);
+            }
+        }
+        for label in labels {
+            assert!(!label.contains(['∛', '∜']), "{label}");
+            for c in label.chars() {
+                assert!(
+                    c.is_ascii_graphic() || ALLOWED.contains(c),
+                    "{c:?} dans {label:?} absent de la police"
+                );
+            }
+        }
     }
 
     #[test]

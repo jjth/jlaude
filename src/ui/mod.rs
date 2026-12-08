@@ -326,19 +326,19 @@ mod tests {
     }
 
     #[test]
-    fn keypad_sin_30_then_second_asin() {
+    fn keypad_sin_30_then_second_sin_gives_asin() {
         let mut app = app_with(&[""]);
-        let _ = app.update(Message::Key(1, 0));
-        for (r, c) in [(6, 2), (7, 0)] {
+        // sin, 3, 0, )
+        for (r, c) in [(1, 0), (6, 2), (7, 0), (3, 1)] {
             let _ = app.update(Message::Key(r, c));
         }
-        let _ = app.update(Message::Key(1, 1));
-        assert_eq!(app.content.text(), "sin(30cos(");
+        assert_eq!(app.content.text(), "sin(30)");
+        // 2nde puis sin
         let _ = app.update(Message::Key(0, 0));
         assert!(app.second);
-        let _ = app.update(Message::Key(1, 2));
+        let _ = app.update(Message::Key(1, 0));
         assert!(!app.second);
-        assert!(app.content.text().ends_with("atan("));
+        assert_eq!(app.content.text(), "sin(30)asin(");
     }
 
     #[test]
