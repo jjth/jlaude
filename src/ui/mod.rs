@@ -40,6 +40,28 @@ const WINDOW_PADDING: f32 = 16.0;
 const NOTEBOOK_CHROME_HEIGHT: f32 = 150.0;
 /// Hauteur de l'invite d'aide, sous le bloc-notes.
 const HINT_HEIGHT: f32 = 20.0;
+/// Écart entre le bloc-notes et le pavé.
+const PANE_GAP: f32 = 12.0;
+/// Lignes visibles minimales du bloc-notes quand le pavé est dessous.
+const MIN_NOTEBOOK_LINES: usize = 3;
+
+/// Lignes entières visibles dans un bloc-notes de `notebook_height` pixels,
+/// avec `footer` lignes d'invite ou d'avis dessous.
+fn visible_lines(notebook_height: f32, footer: f32) -> usize {
+    let viewport = notebook_height - NOTEBOOK_CHROME_HEIGHT - footer * HINT_HEIGHT;
+    (viewport / style::LINE_HEIGHT).floor().max(0.0) as usize
+}
+
+/// Le pavé ouvert laisse-t-il au moins `MIN_NOTEBOOK_LINES` lignes au
+/// bloc-notes (une ligne d'invite comprise) ? Toujours vrai en disposition
+/// large, où le pavé est à côté.
+fn keypad_fits(width: f32, height: f32) -> bool {
+    if width >= NARROW_BREAKPOINT {
+        return true;
+    }
+    let pad = keypad::height_for(keypad::narrow_key_height(height), false);
+    visible_lines(height - pad - PANE_GAP, 1.0) >= MIN_NOTEBOOK_LINES
+}
 
 /// État de l'application.
 ///
@@ -68,6 +90,10 @@ pub struct App {
     saved: SavedState,
     /// Fichier de sauvegarde ; `None` : rien n'est écrit.
     save_path: Option<PathBuf>,
+    /// Le pavé ouvert tenait-il à la dernière taille de fenêtre connue ?
+    /// Quand il cesse de tenir, il se replie (une seule fois : le bouton
+    /// de repli permet de le rouvrir).
+    keypad_fit: bool,
     /// Premier lancement : exemples gris tant qu'il n'y a pas eu d'édition.
     first_launch: bool,
     /// Message discret d'une ligne, avec l'instant de son apparition.
@@ -290,9 +316,21 @@ impl App {
             first_launch: false,
             notice: None,
             viewport_height: Cell::new(0.0),
+            keypad_fit: true,
         };
+        app.fit_keypad(saved.window_width, saved.window_height);
         app.reevaluate();
         app
+    }
+
+    /// Replie le pavé quand la fenêtre devient trop basse pour lui laisser
+    /// la place en disposition étroite (au démarrage ou au redimensionnement).
+    fn fit_keypad(&mut self, width: f32, height: f32) {
+        let fits = keypad_fits(width, height);
+        if self.keypad_fit && !fits {
+            self.keypad_collapsed = true;
+        }
+        self.keypad_fit = fits;
     }
 
     fn boot(
@@ -388,6 +426,7 @@ impl App {
                 Task::none()
             }
             Message::Resized(size) => {
+                self.fit_keypad(size.width, size.height);
                 self.resized(size, Instant::now());
                 Task::none()
             }
@@ -508,21 +547,26 @@ impl App {
     fn view(&self) -> Element<'_, Message> {
         responsive(move |size| {
             let narrow = size.width < NARROW_BREAKPOINT;
+            let key_height = if narrow {
+                keypad::narrow_key_height(size.height)
+            } else {
+                keypad::KEY_HEIGHT_WIDE
+            };
             let pad = if self.help_open {
                 help::view(self, narrow)
             } else {
-                keypad::view(self, narrow)
+                keypad::view(self, narrow, key_height)
             };
             let pad_height = if self.help_open {
                 help::NARROW_HEIGHT
             } else {
-                keypad::height(self, true)
+                keypad::height_for(key_height, self.keypad_collapsed)
             };
             let inner = size.width - 2.0 * WINDOW_PADDING;
             let (notebook_width, notebook_height) = if narrow {
-                (inner, size.height - pad_height - 12.0)
+                (inner, size.height - pad_height - PANE_GAP)
             } else {
-                (inner - keypad::WIDTH - 12.0, size.height)
+                (inner - keypad::WIDTH - PANE_GAP, size.height)
             };
             let hint = help::hint_visible(&self.saved);
             let footer = f32::from(hint) + f32::from(self.notice.is_some());
@@ -553,9 +597,9 @@ impl App {
                 );
             }
             let body: Element<'_, Message> = if narrow {
-                column![left, pad].spacing(12).into()
+                column![left, pad].spacing(PANE_GAP).into()
             } else {
-                row![left, pad].spacing(12).into()
+                row![left, pad].spacing(PANE_GAP).into()
             };
             container(body)
                 .padding(WINDOW_PADDING)
@@ -709,6 +753,52 @@ mod tests {
             ..SavedState::default()
         };
         App::new(&saved)
+    }
+
+    /// Lignes visibles du bloc-notes, pavé dessous, pour une fenêtre étroite.
+    fn narrow_lines(width: f32, height: f32, collapsed: bool) -> usize {
+        assert!(width < NARROW_BREAKPOINT);
+        let pad = keypad::height_for(keypad::narrow_key_height(height), collapsed);
+        visible_lines(height - pad - PANE_GAP, 1.0)
+    }
+
+    #[test]
+    fn narrow_layout_keeps_three_notebook_lines() {
+        // 360 × 480 : même à 26 px par touche, le pavé ne tient pas ; il
+        // démarre replié et le bloc-notes a la place.
+        assert!(!keypad_fits(360.0, 480.0));
+        assert!(narrow_lines(360.0, 480.0, true) >= MIN_NOTEBOOK_LINES);
+        // 639 × 560 : pavé ouvert, touches réduites, au moins 3 lignes.
+        assert!(keypad_fits(639.0, 560.0));
+        assert!(narrow_lines(639.0, 560.0, false) >= MIN_NOTEBOOK_LINES);
+        // 640 × 560 : disposition large, pavé à côté.
+        assert!(keypad_fits(640.0, 560.0));
+        assert!(visible_lines(560.0, 1.0) >= MIN_NOTEBOOK_LINES);
+        // Grande fenêtre étroite : touches normales.
+        assert!(keypad_fits(500.0, 900.0));
+    }
+
+    #[test]
+    fn small_narrow_window_starts_with_keypad_collapsed() {
+        let saved = SavedState {
+            window_width: 360.0,
+            window_height: 480.0,
+            ..SavedState::default()
+        };
+        let mut app = App::new(&saved);
+        assert!(app.keypad_collapsed);
+        // Le bouton de repli le rouvre, et un redimensionnement sans
+        // changement de régime ne le referme pas.
+        let _ = app.update(Message::ToggleKeypad);
+        assert!(!app.keypad_collapsed);
+        let _ = app.update(Message::Resized(Size::new(370.0, 490.0)));
+        assert!(!app.keypad_collapsed);
+        // Fenêtre agrandie puis de nouveau trop basse : replié.
+        let _ = app.update(Message::Resized(Size::new(500.0, 900.0)));
+        let _ = app.update(Message::Resized(Size::new(500.0, 480.0)));
+        assert!(app.keypad_collapsed);
+        // Fenêtre par défaut : le pavé reste ouvert.
+        assert!(!App::new(&SavedState::default()).keypad_collapsed);
     }
 
     #[test]

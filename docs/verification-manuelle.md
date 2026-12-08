@@ -54,7 +54,9 @@ Saisir au départ : `tva = 0,2`, `12 * (3 + 4)`, `ans * (1 + tva)`, `sin(30) + 1
 | Barre d'actions : trois présentations | Élargir au-delà d'environ 1020 px ; revenir à 900 px ; réduire la fenêtre large vers 700 px ; passer en étroit (< 640 px) puis réduire vers 360 px | Large : icône, libellé et raccourci sous le libellé. 900 px : icône et libellé, raccourci en infobulle. Bloc-notes de moins de 420 px (fenêtre large sous ~750 px, ou étroite sous ~450 px) : icônes seules, libellé et raccourci en infobulle. Entre les deux, les boutons peuvent passer sur deux lignes. Jamais de débordement ni de bouton coupé | [ ] | [ ] | [ ] |
 | Repli du pavé | Cliquer sur le bouton de repli (en large puis en étroit) | Le pavé se replie / se déplie | [ ] | [ ] | [ ] |
 | État replié mémorisé | Replier, attendre, fermer, relancer | Le pavé est toujours replié | [ ] | [ ] | [ ] |
-| Taille minimale | Tenter de réduire sous 360 × 480 px | Impossible ; avec le pavé ouvert, l'ensemble reste utilisable | [ ] | [ ] | [ ] |
+| Taille minimale | Tenter de réduire sous 360 × 480 px | Impossible ; l'ensemble reste utilisable | [ ] | [ ] | [ ] |
+| Pavé dessous : touches réduites | Fenêtre étroite (< 640 px), réduire la hauteur de ~900 px vers ~560 px | Les touches rapetissent (jusqu'à ~26 px) ; le pavé prend au plus ~45 % de la hauteur ; le bloc-notes garde au moins 3 lignes visibles | [ ] | [ ] | [ ] |
+| Pavé dessous : repli automatique | Fenêtre étroite, réduire la hauteur jusqu'à 480 px (ou relancer à 360 × 480) | Le pavé se replie de lui-même ; le bloc-notes garde la place. « Afficher le pavé » le rouvre, et il ne se replie plus tant que la fenêtre n'est pas d'abord agrandie | [ ] | [ ] | [ ] |
 
 ## §6.3 Thème
 

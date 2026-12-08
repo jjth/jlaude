@@ -285,30 +285,42 @@ fn current(key: &KeyDef, second_active: bool) -> (KeyAction, &'static str) {
 }
 
 /// Hauteur d'une touche en disposition large.
-const KEY_HEIGHT_WIDE: f32 = 44.0;
-/// Hauteur d'une touche en disposition étroite.
+pub const KEY_HEIGHT_WIDE: f32 = 44.0;
+/// Hauteur maximale d'une touche en disposition étroite.
 const KEY_HEIGHT_NARROW: f32 = 34.0;
+/// Hauteur minimale d'une touche en disposition étroite.
+pub const KEY_HEIGHT_MIN: f32 = 26.0;
+/// Part maximale de la hauteur de fenêtre prise par le pavé en disposition
+/// étroite (tant que les touches restent au-dessus du minimum).
+const NARROW_MAX_SHARE: f32 = 0.45;
 /// Largeur du pavé en disposition large.
 pub const WIDTH: f32 = 292.0;
 const SPACING: f32 = 6.0;
+/// Hauteur du bouton de repli.
+const TOGGLE_HEIGHT: f32 = 28.0;
 
-/// Hauteur estimée du pavé (bouton de repli compris), pour calculer la place
-/// restant au bloc-notes quand le pavé est dessous.
-pub fn height(app: &App, narrow: bool) -> f32 {
-    const TOGGLE_HEIGHT: f32 = 28.0;
-    if app.keypad_collapsed {
-        return TOGGLE_HEIGHT;
-    }
-    let key = if narrow {
-        KEY_HEIGHT_NARROW
-    } else {
-        KEY_HEIGHT_WIDE
-    };
-    TOGGLE_HEIGHT + KEYS.len() as f32 * (key + SPACING)
+/// Hauteur des touches en disposition étroite pour une fenêtre de
+/// `window_height` pixels : le pavé prend au plus 45 % de la hauteur, sans
+/// descendre sous `KEY_HEIGHT_MIN` ni dépasser `KEY_HEIGHT_NARROW`.
+pub fn narrow_key_height(window_height: f32) -> f32 {
+    let rows = KEYS.len() as f32;
+    let fit = (NARROW_MAX_SHARE * window_height - TOGGLE_HEIGHT) / rows - SPACING;
+    fit.clamp(KEY_HEIGHT_MIN, KEY_HEIGHT_NARROW)
 }
 
-/// Pavé complet : bouton de repli et, sauf repli, la grille de touches.
-pub fn view(app: &App, narrow: bool) -> Element<'_, Message> {
+/// Hauteur du pavé (bouton de repli compris) pour des touches de `key`
+/// pixels, ou replié.
+pub fn height_for(key: f32, collapsed: bool) -> f32 {
+    if collapsed {
+        TOGGLE_HEIGHT
+    } else {
+        TOGGLE_HEIGHT + KEYS.len() as f32 * (key + SPACING)
+    }
+}
+
+/// Pavé complet : bouton de repli et, sauf repli, la grille de touches de
+/// `key_height` pixels.
+pub fn view(app: &App, narrow: bool, key_height: f32) -> Element<'_, Message> {
     let toggle_label = if app.keypad_collapsed {
         "Afficher le pavé"
     } else {
@@ -321,16 +333,11 @@ pub fn view(app: &App, narrow: bool) -> Element<'_, Message> {
 
     let mut pad = Column::new().spacing(SPACING).push(toggle);
     if !app.keypad_collapsed {
-        let height = if narrow {
-            KEY_HEIGHT_NARROW
-        } else {
-            KEY_HEIGHT_WIDE
-        };
         for (r, keys) in KEYS.iter().enumerate() {
             let cells = keys
                 .iter()
                 .enumerate()
-                .map(|(c, key)| key_view(key, r, c, app.second, height));
+                .map(|(c, key)| key_view(key, r, c, app.second, key_height));
             pad = pad.push(Row::with_children(cells).spacing(SPACING));
         }
     }
@@ -639,6 +646,20 @@ mod tests {
         assert!(is_filled(kind_of(&KEYS[0][0], true)));
         // Les opérateurs restent pleins avec « 2nde » (÷ porte ceil).
         assert!(is_filled(kind_of(&KEYS[3][3], true)));
+    }
+
+    #[test]
+    fn narrow_keys_shrink_with_window_height() {
+        // Grande fenêtre : hauteur normale (348 px, sous 45 %).
+        assert_eq!(narrow_key_height(900.0), KEY_HEIGHT_NARROW);
+        assert!(height_for(narrow_key_height(900.0), false) <= 0.45 * 900.0);
+        // Hauteur moyenne : le pavé tient dans 45 %.
+        let k = narrow_key_height(700.0);
+        assert!(k < KEY_HEIGHT_NARROW && k > KEY_HEIGHT_MIN);
+        assert!(height_for(k, false) <= 0.45 * 700.0 + 0.01);
+        // Petite fenêtre : minimum.
+        assert_eq!(narrow_key_height(480.0), KEY_HEIGHT_MIN);
+        assert_eq!(height_for(KEY_HEIGHT_MIN, true), TOGGLE_HEIGHT);
     }
 
     #[test]
