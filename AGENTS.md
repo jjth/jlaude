@@ -37,6 +37,7 @@ Si `cargo` n'est pas dans le `PATH`, utilisez `~/.cargo/bin/cargo`.
 ## Pièges connus
 
 - **Clavier iced : lire `modified_key`, pas `key`, pour les touches nommées.** `key` ignore les modificateurs, y compris Verr Num : le 9 du pavé numérique y apparaît comme `PageUp`, le 3 comme `PageDown`, le 8 et le 2 comme ↑ et ↓. Pour les raccourcis-lettres, on passe par `key.to_latin(physical_key)`, qui reste correct sur un clavier AZERTY.
+- **Touche de commande selon le système.** `modifiers.command()` vaut ⌘ (LOGO) sur macOS et Ctrl ailleurs. Dans les tests de raccourcis, utilisez `Modifiers::COMMAND`, jamais `Modifiers::CTRL`, sinon ils échouent sur macOS.
 - **Colonnes du curseur.** Le `text_editor` d'iced (cosmic-text) donne la colonne du curseur en **octets**. Pour le catalogue, convertissez-la en caractères avec `char_col`.
 - **Raccourcis sans focus.** Quand l'éditeur a le focus, `key_binding` traite les raccourcis. Sinon, c'est l'abonnement global (`listen_with`), qui ne reçoit que les événements non capturés. Ces deux chemins ne doivent jamais déclencher deux fois la même commande.
 - **Glyphes.** Inter n'a pas `∛` ni `∜`, et JetBrains Mono n'a pas `ˣ`, `ʸ`, `∛` ni `∜`. Utilisez `³√` et vérifiez qu'un nouveau symbole existe dans la police qui l'affichera.

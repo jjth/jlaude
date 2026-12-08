@@ -701,16 +701,31 @@ mod tests {
         keyboard::Key::Character(c.into())
     }
 
+    /// Sur macOS, les raccourcis passent par ⌘ : Ctrl seul ne compte pas
+    /// comme la touche de commande. Ailleurs, c'est Ctrl.
+    #[test]
+    fn command_modifier_follows_the_platform() {
+        let ctrl = chord(
+            &character("z"),
+            Physical::Code(Code::KeyZ),
+            Modifiers::CTRL,
+            None,
+        );
+        assert_eq!(ctrl.map(|c| c.command), Some(!cfg!(target_os = "macos")));
+        let logo = chord(
+            &character("z"),
+            Physical::Code(Code::KeyZ),
+            Modifiers::LOGO,
+            None,
+        );
+        assert_eq!(logo.map(|c| c.command), Some(cfg!(target_os = "macos")));
+    }
+
     #[test]
     fn chord_from_keypress() {
-        let ctrl_shift = Modifiers::CTRL | Modifiers::SHIFT;
+        let cmd_shift = Modifiers::COMMAND | Modifiers::SHIFT;
         assert_eq!(
-            chord(
-                &character("z"),
-                Physical::Code(Code::KeyZ),
-                ctrl_shift,
-                None
-            ),
+            chord(&character("z"), Physical::Code(Code::KeyZ), cmd_shift, None),
             Some(KeyChord {
                 key: Key::Char('z'),
                 command: true,
@@ -745,7 +760,7 @@ mod tests {
             chord(
                 &character("я"),
                 Physical::Code(Code::KeyZ),
-                Modifiers::CTRL,
+                Modifiers::COMMAND,
                 None
             )
             .map(|c| c.key),
@@ -1117,12 +1132,12 @@ mod tests {
     }
 
     #[test]
-    fn key_binding_maps_ctrl_shift_c_to_copy_result() {
+    fn key_binding_maps_cmd_shift_c_to_copy_result() {
         let app = app_with(&["1+1"]);
         let binding = key_binding(&app)(press(
             character("c"),
             Physical::Code(Code::KeyC),
-            Modifiers::CTRL | Modifiers::SHIFT,
+            Modifiers::COMMAND | Modifiers::SHIFT,
             None,
         ));
         assert!(matches!(
@@ -1213,7 +1228,7 @@ mod tests {
             modified_key: character("z"),
             physical_key: Physical::Code(Code::KeyZ),
             location: keyboard::Location::Standard,
-            modifiers: Modifiers::CTRL,
+            modifiers: Modifiers::COMMAND,
             text: None,
             repeat: false,
         });
